@@ -205,6 +205,23 @@ export function settlementFields(settlement) {
   }
 }
 
+export function wasteFields(waste) {
+  return {
+    id: str(waste.id),
+    customer_id: str(waste.customerId),
+    wasted_at: int(millis(waste.wastedAt)),
+    notes: str(waste.notes || ''),
+    created_at: int(millis(waste.createdAt)),
+    items: arr(waste.items.map((item) => map({
+      id: str(item.id),
+      waste_id: str(item.wasteId),
+      product_id: str(item.productId),
+      quantity: int(item.quantity),
+      cost_price: dbl(item.costPrice),
+    }))),
+  }
+}
+
 export function saleFields(sale) {
   return {
     id: str(sale.id),
@@ -320,6 +337,26 @@ function decodeSettlement(doc) {
   }
 }
 
+function decodeWaste(doc) {
+  const fields = doc.fields
+  if (!fields) return null
+  const id = docId(doc.name)
+  return {
+    id,
+    customerId: readString(fields.customer_id) || '',
+    wastedAt: readDate(fields.wasted_at),
+    notes: readString(fields.notes) || '',
+    createdAt: readDate(fields.created_at),
+    items: mapsOf(fields.items).filter((item) => item.product_id).map((item) => ({
+      id: readString(item.id) || crypto.randomUUID(),
+      wasteId: readString(item.waste_id) || id,
+      productId: readString(item.product_id),
+      quantity: readInt(item.quantity) || 0,
+      costPrice: readDouble(item.cost_price),
+    })),
+  }
+}
+
 function decodeSale(doc) {
   const fields = doc.fields
   if (!fields) return null
@@ -414,7 +451,7 @@ export async function refresh(session) {
 }
 
 export async function fetchLedger(uid, token) {
-  const [products, customers, deliveries, settlements, expenses, marketItems, sales] = await Promise.all([
+  const [products, customers, deliveries, settlements, expenses, marketItems, sales, wastages] = await Promise.all([
     listCollection(uid, token, 'products'),
     listCollection(uid, token, 'customers'),
     listCollection(uid, token, 'deliveries'),
@@ -422,6 +459,7 @@ export async function fetchLedger(uid, token) {
     listCollection(uid, token, 'expenses'),
     listCollection(uid, token, 'market_items'),
     listCollection(uid, token, 'sales'),
+    listCollection(uid, token, 'wastages'),
   ])
   return {
     products: products.map(decodeProduct).filter(Boolean).sort((a, b) => a.createdAt - b.createdAt),
@@ -431,6 +469,7 @@ export async function fetchLedger(uid, token) {
     expenses: expenses.map(decodeExpense).filter(Boolean).sort((a, b) => b.spentAt - a.spentAt),
     marketItems: marketItems.map(decodeMarket).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name)),
     sales: sales.map(decodeSale).filter(Boolean).sort((a, b) => b.soldAt - a.soldAt),
+    wastages: wastages.map(decodeWaste).filter(Boolean).sort((a, b) => b.wastedAt - a.wastedAt),
   }
 }
 

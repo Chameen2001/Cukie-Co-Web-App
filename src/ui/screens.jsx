@@ -28,7 +28,7 @@ export function Desk() {
         <article className="metric incoming"><span>Incoming</span><b>{lkr(stats.incoming)}</b><small>Unsold cookies at shops</small></article>
         <article className="metric out"><span>Expenses</span><b>{lkr(stats.expenses)}</b><small>Supermarket spend</small></article>
         <article className="metric profit"><span>Cash profit</span><b>{lkr(stats.cashProfit)}</b><small>Received minus expenses</small></article>
-        <article className="metric"><span>Cookie margin</span><b>{lkr(stats.cookieMargin)}</b><small>Sold minus cookie cost</small></article>
+        <article className="metric"><span>Cookie margin</span><b>{lkr(stats.cookieMargin)}</b><small>Sold minus cost, after wastage</small></article>
       </div>
       <div className="workspace">
         <section>
@@ -37,8 +37,10 @@ export function Desk() {
             <div><dt>Batches sent to shops</dt><dd>{stats.batchesSent}</dd></div>
             <div><dt>Direct sales</dt><dd>{stats.directSales}</dd></div>
             <div><dt>Cookies sold</dt><dd>{formatQty(stats.cookiesSold)}</dd></div>
+            <div><dt>Written off as waste</dt><dd>{formatQty(stats.cookiesWasted)}</dd></div>
             <div><dt>Still with shops</dt><dd>{formatQty(stats.cookiesWithCustomers)}</dd></div>
             <div><dt>Cookie cost on sold</dt><dd>{lkr(stats.cookieCost)}</dd></div>
+            <div><dt>Wastage cost</dt><dd>{lkr(stats.wasteCost)}</dd></div>
           </dl>
           <div className="section-label" style={{ marginTop: 28 }}><h2>People</h2><a href="#/people">Open</a></div>
           {store.allStock.length === 0 ? <p className="empty">Add a shop or a neighbor from the kitchen.</p> : store.allStock.map((stock) => (
@@ -72,6 +74,9 @@ export function Desk() {
           </button>
           <button type="button" className="action-row" disabled={!settle} onClick={() => open({ type: 'settle', customerId: settle.id })}>
             <span>Settle sold<small>{settle ? `Start with ${settle.name}` : 'No shop to settle'}</small></span>
+          </button>
+          <button type="button" className="action-row" disabled={!owing.length} onClick={() => open({ type: 'waste', customerId: owing[0].id })}>
+            <span>Write off wastage<small>{owing.length ? 'Remove spoiled cookies from a shop' : 'No cookies out to write off'}</small></span>
           </button>
           <a className="action-row" href="#/market">
             <span>Market run<small>Log flour, butter, and the rest</small></span>
@@ -133,7 +138,7 @@ function PeopleList({ selected }) {
               <p className="sub">{stock.directSaleCount === 0 ? 'No paid sales yet.' : `${formatQty(stock.directCookies)} bought · paid on the spot`}</p>
             ) : stock.lines.map((line) => (
               <div key={line.product.id}>
-                <p className="sub"><span className="swatch" style={{ background: colorFromArgb(line.product.color) }} />{line.product.name} · {line.remaining} with them · {line.sold} sold</p>
+                <p className="sub"><span className="swatch" style={{ background: colorFromArgb(line.product.color) }} />{line.product.name} · {line.remaining} with them · {line.sold} sold{line.wasted ? ` · ${line.wasted} waste` : ''}</p>
                 {line.delivered > 0 ? <div className="bar"><span style={{ width: `${Math.min(100, (line.sold / line.delivered) * 100)}%` }} /></div> : null}
               </div>
             ))}
@@ -181,11 +186,12 @@ function Person({ id }) {
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', margin: '12px 0 20px' }}>
             <button type="button" className="btn" onClick={() => open({ type: 'delivery', customerId: customer.id })}>Restock</button>
             <button type="button" className="btn ghost" disabled={stock.remainingCookies === 0} onClick={() => open({ type: 'settle', customerId: customer.id })}>Settle</button>
+            <button type="button" className="btn ghost" disabled={stock.remainingCookies === 0} onClick={() => open({ type: 'waste', customerId: customer.id })}>Wastage</button>
           </div>
           {stock.lines.map((line) => (
             <div key={line.product.id} className="qty-row">
               <span><span className="swatch" style={{ background: colorFromArgb(line.product.color) }} />{line.product.name}</span>
-              <span>{line.remaining} left · {line.sold} paid</span>
+              <span>{line.remaining} left · {line.sold} paid{line.wasted ? ` · ${line.wasted} waste` : ''}</span>
             </div>
           ))}
           <div className="section-label" style={{ marginTop: 28 }}><h2>Batches</h2></div>
@@ -196,6 +202,16 @@ function Person({ id }) {
                 <p className="sub">{summary(store, delivery.items.map((item) => ({ productId: item.productId, quantity: item.quantity })), delivery.notes)}</p>
               </div>
               <button type="button" className="icon-btn" onClick={() => setPending(delivery)}>Delete</button>
+            </article>
+          ))}
+          <div className="section-label" style={{ marginTop: 28 }}><h2>Wastage</h2></div>
+          {(store.wastages || []).filter((waste) => waste.customerId === id).length === 0 ? <p className="empty">Nothing written off. Use this when cookies spoil, break, or come back unsold.</p> : (store.wastages || []).filter((waste) => waste.customerId === id).map((waste) => (
+            <article className="entry" key={waste.id}>
+              <div>
+                <strong>{prettyDate(waste.wastedAt)} · wastage</strong>
+                <p className="sub">{summary(store, waste.items.map((item) => ({ productId: item.productId, quantity: item.quantity })), waste.notes)}</p>
+              </div>
+              <button type="button" className="icon-btn" onClick={() => store.deleteWaste(waste.id)}>Delete</button>
             </article>
           ))}
           <div className="section-label" style={{ marginTop: 28 }}><h2>Settlements</h2></div>
@@ -213,7 +229,7 @@ function Person({ id }) {
       {pending ? (
         <Confirm
           title="Delete this batch?"
-          body="This only works if those cookies have not already been settled as sold."
+          body="This only works if those cookies have not already been settled or written off."
           onNo={() => setPending(null)}
           onYes={async () => {
             const delivery = pending
@@ -339,7 +355,7 @@ export function Kitchen() {
         <div className="week">
           <div><b>01</b> Shops pay later for what sold. Neighbors pay when they buy.</div>
           <div><b>02</b> When a shop asks, send a batch. Restock when a flavor runs out.</div>
-          <div><b>03</b> Settle any day they report numbers. Leftovers stay with them.</div>
+          <div><b>03</b> Settle any day they report numbers. Write off spoiled cookies as wastage. Leftovers stay.</div>
           <div><b>04</b> A neighbor sale records the cookies and the payment together.</div>
           <div><b>05</b> Log supermarket items. The price you paid is the next default.</div>
           <div><b>06</b> Incoming is what the unsold shop cookies are worth.</div>

@@ -40,6 +40,7 @@ export function DrawerHost() {
         {drawer.type === 'delivery' && <DeliveryForm />}
         {drawer.type === 'sale' && <SaleForm />}
         {drawer.type === 'settle' && <SettleForm />}
+        {drawer.type === 'waste' && <WasteForm />}
         {drawer.type === 'product' && <ProductForm />}
         {drawer.type === 'customer' && <CustomerForm />}
         {drawer.type === 'marketItem' && <MarketItemForm />}
@@ -238,6 +239,82 @@ function SettleForm() {
       </Field>
       <button className="btn full" type="submit" disabled={saving || due <= 0}>
         {saving ? 'Saving…' : `Record ${lkr(due)} received`}
+      </button>
+    </form>
+  )
+}
+
+function WasteForm() {
+  const store = useStore()
+  const { drawer, close } = useDrawer()
+  const shops = store.shops.filter((shop) => store.stockFor(shop).remainingCookies > 0)
+  const fallback = shops.some((shop) => shop.id === drawer.customerId) ? drawer.customerId : (shops[0]?.id || '')
+  const [customerId, setCustomerId] = useState(fallback)
+  const customer = store.customers.find((entry) => entry.id === customerId)
+  const stock = customer ? store.stockFor(customer) : null
+  const [date, setDate] = useState(toInputDate())
+  const [notes, setNotes] = useState('')
+  const [wasted, setWasted] = useState({})
+  const [saving, setSaving] = useState(false)
+  const count = stock ? stock.lines.reduce((sum, line) => sum + (wasted[line.product.id] || 0), 0) : 0
+  const loss = stock ? stock.lines.reduce((sum, line) => sum + (wasted[line.product.id] || 0) * line.product.costPrice, 0) : 0
+
+  function pickShop(nextId) {
+    setCustomerId(nextId)
+    setWasted({})
+  }
+
+  async function save(event) {
+    event.preventDefault()
+    setSaving(true)
+    const ok = await store.addWaste({
+      customerId,
+      wastedAt: fromInputDate(date),
+      wasted,
+      notes: notes.trim(),
+    })
+    if (ok) close()
+    else setSaving(false)
+  }
+
+  return (
+    <form onSubmit={save}>
+      <Head title="Write off wastage" />
+      <p className="lede">Spoiled or broken cookies leave the shop. Nobody pays, and the cost comes off the cookie margin.</p>
+      {shops.length === 0 ? <p className="form-error">No shop is holding cookies to write off.</p> : (
+        <Field label="Shop">
+          <select value={customerId} onChange={(event) => pickShop(event.target.value)}>
+            {shops.map((shop) => <option key={shop.id} value={shop.id}>{shop.name}</option>)}
+          </select>
+        </Field>
+      )}
+      <DateField label="Written off on" value={date} onChange={setDate} />
+      {stock?.lines.filter((line) => line.remaining > 0).map((line) => {
+        const quantity = wasted[line.product.id] || 0
+        return (
+          <div className="sold-row" key={line.product.id}>
+            <div>
+              <strong>{line.product.name}</strong>
+              <p className="sub">{line.remaining} with them · cost {lkr(line.product.costPrice)} each</p>
+              <p className="sub">Waste {quantity} · still there {line.remaining - quantity}</p>
+            </div>
+            <Stepper
+              value={quantity}
+              max={line.remaining}
+              onChange={(value) => setWasted((current) => ({ ...current, [line.product.id]: value }))}
+            />
+          </div>
+        )
+      })}
+      <div className="due">
+        <span className="sub">Cost written off</span>
+        <b>{lkr(loss)}</b>
+      </div>
+      <Field label="Notes">
+        <input value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Stale, crushed, returned unsold…" />
+      </Field>
+      <button className="btn full" type="submit" disabled={saving || count <= 0}>
+        {saving ? 'Saving…' : `Remove ${count} as wastage`}
       </button>
     </form>
   )

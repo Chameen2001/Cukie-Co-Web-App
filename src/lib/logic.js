@@ -20,9 +20,21 @@ export function soldQty(settlements, customerId, productId) {
   return total
 }
 
+export function wastedQty(wastages = [], customerId, productId) {
+  let total = 0
+  for (const waste of wastages) {
+    if (waste.customerId !== customerId) continue
+    for (const item of waste.items || []) {
+      if (item.productId === productId) total += item.quantity
+    }
+  }
+  return total
+}
+
 export function stockQty(snapshot, customerId, productId) {
   return deliveredQty(snapshot.deliveries, customerId, productId)
     - soldQty(snapshot.settlements, customerId, productId)
+    - wastedQty(snapshot.wastages, customerId, productId)
 }
 
 export function stockFor(snapshot, customer) {
@@ -34,11 +46,13 @@ export function stockFor(snapshot, customer) {
   const lines = catalog.map((product) => {
     const delivered = deliveredQty(snapshot.deliveries, customer.id, product.id)
     const sold = soldQty(snapshot.settlements, customer.id, product.id)
-    const remaining = Math.max(0, delivered - sold)
+    const wasted = wastedQty(snapshot.wastages, customer.id, product.id)
+    const remaining = Math.max(0, delivered - sold - wasted)
     return {
       product,
       delivered,
       sold,
+      wasted,
       remaining,
       incomingValue: remaining * product.sellPrice,
     }
@@ -82,6 +96,14 @@ export function statsFor(snapshot) {
       cookiesSold += item.quantity
     }
   }
+  let wasteCost = 0
+  let cookiesWasted = 0
+  for (const waste of snapshot.wastages || []) {
+    for (const item of waste.items || []) {
+      wasteCost += item.quantity * item.costPrice
+      cookiesWasted += item.quantity
+    }
+  }
   const expenses = snapshot.expenses.reduce((sum, expense) => sum + expense.amount, 0)
   const shops = allStock(snapshot).filter((stock) => stock.customer.kind === 'consignment')
   return {
@@ -89,12 +111,14 @@ export function statsFor(snapshot) {
     expenses,
     incoming: shops.reduce((sum, stock) => sum + stock.incomingValue, 0),
     cookieCost,
+    wasteCost,
     cookiesSold,
+    cookiesWasted,
     cookiesWithCustomers: shops.reduce((sum, stock) => sum + stock.remainingCookies, 0),
     batchesSent: snapshot.deliveries.length,
     directSales: snapshot.sales.length,
     cashProfit: revenue - expenses,
-    cookieMargin: revenue - cookieCost,
+    cookieMargin: revenue - cookieCost - wasteCost,
   }
 }
 
@@ -126,6 +150,7 @@ const DATE_KEYS = new Set([
   'settledAt',
   'soldAt',
   'spentAt',
+  'wastedAt',
   'lastBoughtAt',
 ])
 

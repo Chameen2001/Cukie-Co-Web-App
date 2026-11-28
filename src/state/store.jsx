@@ -55,6 +55,7 @@ const emptyLedger = {
   expenses: [],
   marketItems: [],
   sales: [],
+  wastages: [],
 }
 
 export function StoreProvider({ children }) {
@@ -226,11 +227,12 @@ export function StoreProvider({ children }) {
       deleteMarketItem: (id) => mutate(() => remove('market_items', id)),
       deleteExpense: (id) => mutate(() => remove('expenses', id)),
       deleteSettlement: (id) => mutate(() => remove('settlements', id)),
+      deleteWaste: (id) => mutate(() => remove('wastages', id)),
       deleteSale: (id) => mutate(() => remove('sales', id)),
       deleteDelivery: (delivery) => mutate(async () => {
         for (const item of delivery.items) {
           if (stockQty(snapshot, delivery.customerId, item.productId) - item.quantity < 0) {
-            throw new Error('Cannot delete this batch. Some of these cookies were already settled as sold.')
+            throw new Error('Cannot delete this batch. Some of these cookies were already settled or written off as waste.')
           }
         }
         await remove('deliveries', delivery.id)
@@ -286,6 +288,35 @@ export function StoreProvider({ children }) {
           customerId,
           settledAt,
           amountReceived,
+          notes,
+          createdAt: new Date(),
+          items,
+        }))
+      }),
+      addWaste: ({ customerId, wastedAt, wasted, notes }) => mutate(async () => {
+        const id = newId()
+        const items = []
+        for (const [productId, quantity] of Object.entries(wasted)) {
+          if (quantity <= 0) continue
+          const available = stockQty(snapshot, customerId, productId)
+          const product = snapshot.products.find((entry) => entry.id === productId)
+          if (quantity > available) {
+            throw new Error(`Wrote off ${quantity} ${product?.name || 'cookies'} but only ${available} are with this customer.`)
+          }
+          if (!product) continue
+          items.push({
+            id: newId(),
+            wasteId: id,
+            productId,
+            quantity,
+            costPrice: product.costPrice,
+          })
+        }
+        if (!items.length) throw new Error('Enter how many cookies went to waste.')
+        await write('wastages', id, cloud.wasteFields({
+          id,
+          customerId,
+          wastedAt,
           notes,
           createdAt: new Date(),
           items,
