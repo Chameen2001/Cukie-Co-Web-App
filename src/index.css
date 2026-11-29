@@ -484,6 +484,8 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .check-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
 .check-row input { width: 18px; height: 18px; accent-color: var(--night); }
 .check-row .sub { margin: 0; }
+.pay-choice { margin: 12px 0 4px; flex-wrap: wrap; }
+.unpaid, .owed-text { color: var(--berry); }
 .referral { margin: -8px 0 16px; }
 .referral a { color: var(--butter-deep); }
 .commission { margin: 8px 0 24px; }

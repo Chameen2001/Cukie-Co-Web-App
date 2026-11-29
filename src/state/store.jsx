@@ -9,6 +9,7 @@ import {
   commissionPerCookie,
   commissionSummary,
   commissionTotal,
+  directAccount,
   itemsSummary,
   newPortalToken,
   portalSnapshot,
@@ -82,6 +83,7 @@ const emptyLedger = {
   requests: [],
   portalLinks: [],
   commissionPayouts: [],
+  customerPayments: [],
 }
 
 export function StoreProvider({ children }) {
@@ -327,6 +329,9 @@ export function StoreProvider({ children }) {
       referrers: snapshot.customers.filter((customer) => commissionSummary(snapshot, customer.id).active),
       addPayout: (payout) => mutate(() => write('commission_payouts', payout.id, cloud.payoutFields(payout))),
       deletePayout: (id) => mutate(() => remove('commission_payouts', id)),
+      accountFor: (customer) => directAccount(snapshot, customer),
+      addCustomerPayment: (payment) => mutate(() => write('customer_payments', payment.id, cloud.customerPaymentFields({ ...payment, createdAt: new Date() }))),
+      deleteCustomerPayment: (id) => mutate(() => remove('customer_payments', id)),
       createLink: (customer) => mutate(() => createPortal(customer)),
       resetLink: (customer) => mutate(async () => {
         const old = linkFor(customer.id)
@@ -460,7 +465,7 @@ export function StoreProvider({ children }) {
           items,
         }))
       }),
-      addSale: ({ customerId, soldAt, quantities, notes }) => mutate(async () => {
+      addSale: ({ customerId, soldAt, quantities, notes, paidNow }) => mutate(async () => {
         const id = newId()
         const customer = snapshot.customers.find((entry) => entry.id === customerId)
         const items = Object.entries(quantities).flatMap(([productId, quantity]) => {
@@ -477,11 +482,13 @@ export function StoreProvider({ children }) {
           }]
         })
         if (!items.length) throw new Error('Add at least one cookie to the sale.')
-        const amountReceived = items.reduce((sum, item) => sum + item.quantity * item.sellPrice, 0)
+        const total = items.reduce((sum, item) => sum + item.quantity * item.sellPrice, 0)
+        const amountReceived = paidNow == null ? total : Math.max(0, Math.min(total, paidNow))
         await write('sales', id, cloud.saleFields({
           id,
           customerId,
           soldAt,
+          total,
           amountReceived,
           notes,
           createdAt: new Date(),

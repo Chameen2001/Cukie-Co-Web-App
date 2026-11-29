@@ -62,7 +62,8 @@ export function stockFor(snapshot, customer) {
     lines,
     batchCount: snapshot.deliveries.filter((delivery) => delivery.customerId === customer.id).length,
     directSaleCount: direct.length,
-    directRevenue: direct.reduce((sum, sale) => sum + sale.amountReceived, 0),
+    directRevenue: direct.reduce((sum, sale) => sum + saleTotal(sale), 0),
+    account: directAccount(snapshot, customer),
     directCookies: direct.reduce((sum, sale) => sum + (sale.totalQuantity ?? sale.items.reduce((count, item) => count + item.quantity, 0)), 0),
   }
   stock.remainingCookies = lines.reduce((sum, line) => sum + line.remaining, 0)
@@ -89,8 +90,11 @@ export function statsFor(snapshot) {
       cookiesSold += item.quantitySold
     }
   }
+  let soldValue = revenue
+  for (const payment of snapshot.customerPayments || []) revenue += payment.amount
   for (const sale of snapshot.sales) {
     revenue += sale.amountReceived
+    soldValue += saleTotal(sale)
     for (const item of sale.items) {
       cookieCost += item.quantity * item.costPrice
       cookiesSold += item.quantity
@@ -124,7 +128,8 @@ export function statsFor(snapshot) {
     commissionPaid,
     commissionOwed: commissionEarned - commissionPaid,
     cashProfit: revenue - expenses - commissionPaid,
-    cookieMargin: revenue - cookieCost - wasteCost - commissionEarned,
+    cookieMargin: soldValue - cookieCost - wasteCost - commissionEarned,
+    owedByCustomers: snapshot.customers.reduce((sum, customer) => sum + Math.max(0, directAccount(snapshot, customer).owed), 0),
   }
 }
 
@@ -348,5 +353,36 @@ export function commissionSummary(snapshot, referrerId) {
     payouts,
     referred: referred.map((customer) => ({ customer, earned: round2(byCustomer.get(customer.id) || 0) })),
     active: referred.length > 0 || payouts.length > 0 || earned > 0,
+  }
+}
+
+// ---- Direct customer tab -----------------------------------------------------
+// A direct sale has a total and the amount paid at the time (amountReceived). Anything left is
+// owed until the customer pays later (customerPayments). Later payments clear the oldest sales first.
+
+export function saleTotal(sale) {
+  return sale.total ?? sale.amountReceived
+}
+
+export function directAccount(snapshot, customer) {
+  const sales = snapshot.sales
+    .filter((sale) => sale.customerId === customer.id)
+    .slice()
+    .sort((a, b) => a.soldAt - b.soldAt)
+  const payments = (snapshot.customerPayments || []).filter((payment) => payment.customerId === customer.id)
+  let pool = payments.reduce((sum, payment) => sum + payment.amount, 0)
+  const unpaid = {}
+  let owed = 0
+  for (const sale of sales) {
+    const due = Math.max(0, saleTotal(sale) - sale.amountReceived)
+    const applied = Math.min(due, pool)
+    pool -= applied
+    unpaid[sale.id] = round2(due - applied)
+    owed += due - applied
+  }
+  return {
+    owed: round2(owed - pool), // negative = they paid ahead (credit)
+    unpaid,
+    payments,
   }
 }

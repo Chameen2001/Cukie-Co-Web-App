@@ -161,6 +161,30 @@ function withCommission(fields, record) {
   return fields
 }
 
+export function customerPaymentFields(payment) {
+  return {
+    id: str(payment.id),
+    customer_id: str(payment.customerId),
+    paid_at: int(millis(payment.paidAt)),
+    amount: dbl(payment.amount),
+    notes: str(payment.notes || ''),
+    created_at: int(millis(payment.createdAt)),
+  }
+}
+
+function decodeCustomerPayment(doc) {
+  const fields = doc.fields
+  if (!fields?.customer_id) return null
+  return {
+    id: docId(doc.name),
+    customerId: readString(fields.customer_id),
+    paidAt: readDate(fields.paid_at),
+    amount: readDouble(fields.amount),
+    notes: readString(fields.notes) || '',
+    createdAt: readDate(fields.created_at),
+  }
+}
+
 export function payoutFields(payout) {
   return {
     id: str(payout.id),
@@ -275,6 +299,7 @@ export function wasteFields(waste) {
 
 export function saleFields(sale) {
   return withCommission({
+    total: dbl(sale.total ?? sale.amountReceived),
     id: str(sale.id),
     customer_id: str(sale.customerId),
     sold_at: int(millis(sale.soldAt)),
@@ -498,6 +523,7 @@ function decodeSale(doc) {
     customerId: readString(fields.customer_id) || '',
     soldAt: readDate(fields.sold_at),
     amountReceived: readDouble(fields.amount_received),
+    total: fields.total ? readDouble(fields.total) : readDouble(fields.amount_received),
     notes: readString(fields.notes) || '',
     createdAt: readDate(fields.created_at),
     ...readCommission(fields),
@@ -576,7 +602,7 @@ export async function refresh(session) {
 }
 
 export async function fetchLedger(uid, token) {
-  const [products, customers, deliveries, settlements, expenses, marketItems, sales, wastages, requests, portalLinks, payouts] = await Promise.all([
+  const [products, customers, deliveries, settlements, expenses, marketItems, sales, wastages, requests, portalLinks, payouts, customerPayments] = await Promise.all([
     listCollection(uid, token, 'products'),
     listCollection(uid, token, 'customers'),
     listCollection(uid, token, 'deliveries'),
@@ -588,6 +614,7 @@ export async function fetchLedger(uid, token) {
     listCollection(uid, token, 'requests'),
     listCollection(uid, token, 'portal_links'),
     listCollection(uid, token, 'commission_payouts'),
+    listCollection(uid, token, 'customer_payments'),
   ])
   return {
     products: products.map(decodeProduct).filter(Boolean).sort((a, b) => a.createdAt - b.createdAt),
@@ -601,6 +628,7 @@ export async function fetchLedger(uid, token) {
     requests: requests.map(decodeRequest).filter(Boolean).sort((a, b) => b.createdAt - a.createdAt),
     portalLinks: portalLinks.map(decodePortalLink).filter(Boolean),
     commissionPayouts: payouts.map(decodePayout).filter(Boolean).sort((a, b) => b.paidAt - a.paidAt),
+    customerPayments: customerPayments.map(decodeCustomerPayment).filter(Boolean).sort((a, b) => b.paidAt - a.paidAt),
   }
 }
 

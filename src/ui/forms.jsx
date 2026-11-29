@@ -40,6 +40,7 @@ export function DrawerHost() {
         {drawer.type === 'delivery' && <DeliveryForm />}
         {drawer.type === 'decline' && <DeclineForm />}
         {drawer.type === 'payout' && <PayoutForm />}
+        {drawer.type === 'customerPayment' && <CustomerPaymentForm />}
         {drawer.type === 'sale' && <SaleForm />}
         {drawer.type === 'settle' && <SettleForm />}
         {drawer.type === 'waste' && <WasteForm />}
@@ -163,6 +164,58 @@ function DeclineForm() {
   )
 }
 
+function CustomerPaymentForm() {
+  const store = useStore()
+  const { drawer, close } = useDrawer()
+  const customer = store.customers.find((entry) => entry.id === drawer.customerId)
+  const owed = customer ? store.accountFor(customer).owed : 0
+  const [amount, setAmount] = useState(owed > 0 ? plainAmount(owed) : '')
+  const [date, setDate] = useState(toInputDate())
+  const [notes, setNotes] = useState('')
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  async function save(event) {
+    event.preventDefault()
+    const value = parseAmount(amount)
+    if (value == null || value <= 0) {
+      setError('Enter the amount they paid.')
+      return
+    }
+    if (value > owed + 0.001) {
+      setError(`They only owe ${lkr(owed)}.`)
+      return
+    }
+    setSaving(true)
+    const ok = await store.addCustomerPayment({
+      id: newId(),
+      customerId: customer.id,
+      paidAt: fromInputDate(date),
+      amount: value,
+      notes: notes.trim(),
+    })
+    if (ok) close()
+    else setSaving(false)
+  }
+
+  if (!customer) return <p>Customer not found.</p>
+  return (
+    <form onSubmit={save}>
+      <Head title={`Payment from ${customer.name}`} />
+      <p className="lede">{customer.name} owes {lkr(owed)}. Payments clear their oldest unpaid sales first.</p>
+      <Field label="Amount paid (Rs)">
+        <input inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} required />
+      </Field>
+      <DateField label="Paid on" value={date} onChange={setDate} />
+      <Field label="Notes">
+        <textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Cash, bank transfer…" />
+      </Field>
+      {error ? <p className="form-error">{error}</p> : null}
+      <button className="btn full" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Record payment'}</button>
+    </form>
+  )
+}
+
 function PayoutForm() {
   const store = useStore()
   const { drawer, close } = useDrawer()
@@ -227,15 +280,26 @@ function SaleForm() {
     return product && quantity > 0 ? sum + quantity * store.priceFor(person, product) : sum
   }, 0)
   const name = person?.name
+  const [paying, setPaying] = useState('full')
+  const [partText, setPartText] = useState('')
+  const [error, setError] = useState('')
+  const paidNow = paying === 'full' ? due : paying === 'later' ? 0 : (parseAmount(partText) ?? 0)
+  const left = Math.max(0, due - paidNow)
 
   async function save(event) {
     event.preventDefault()
+    if (paying === 'part' && (paidNow <= 0 || paidNow >= due)) {
+      setError(`Enter an amount between Rs 0 and ${lkr(due)}, or pick another option.`)
+      return
+    }
+    setError('')
     setSaving(true)
     const ok = await store.addSale({
       customerId,
       soldAt: fromInputDate(date),
       quantities: qty,
       notes: notes.trim(),
+      paidNow,
     })
     if (ok) close()
     else setSaving(false)
@@ -244,7 +308,7 @@ function SaleForm() {
   return (
     <form onSubmit={save}>
       <Head title="Record a sale" />
-      <p className="lede">Neighbors and anyone who pays when they buy. The payment is logged now.</p>
+      <p className="lede">Neighbors and anyone who buys directly. They can pay now or later.</p>
       {people.length === 0 ? <p className="form-error">Add a direct customer in the kitchen first.</p> : (
         <Field label="Customer">
           <select value={customerId} onChange={(event) => setCustomerId(event.target.value)}>
@@ -266,11 +330,23 @@ function SaleForm() {
         <textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Paid cash, ordered yesterday…" />
       </Field>
       <div className="due">
-        <span className="sub">They pay</span>
+        <span className="sub">Total</span>
         <b>{lkr(due)}</b>
       </div>
+      <div className="filters pay-choice" role="radiogroup" aria-label="Payment">
+        {[['full', 'Paid in full'], ['later', 'Pay later'], ['part', 'Part paid']].map(([id, label]) => (
+          <button type="button" role="radio" aria-checked={paying === id} key={id} className={paying === id ? 'filter on' : 'filter'} onClick={() => setPaying(id)}>{label}</button>
+        ))}
+      </div>
+      {paying === 'part' ? (
+        <Field label="Paid now (Rs)">
+          <input inputMode="decimal" value={partText} onChange={(event) => setPartText(event.target.value)} />
+        </Field>
+      ) : null}
+      {paying !== 'full' && due > 0 ? <p className="sub">{name || 'They'} will owe {lkr(left)}{person && store.accountFor(person).owed > 0 ? `, plus ${lkr(store.accountFor(person).owed)} from before` : ''}.</p> : null}
+      {error ? <p className="form-error">{error}</p> : null}
       <button className="btn full" type="submit" disabled={saving || !customerId || due <= 0}>
-        {saving ? 'Saving…' : (name ? `Record ${lkr(due)} from ${name}` : 'Save sale')}
+        {saving ? 'Saving…' : !name ? 'Save sale' : paying === 'full' ? `Record ${lkr(due)} from ${name}` : `Record sale · ${lkr(left)} owed`}
       </button>
     </form>
   )

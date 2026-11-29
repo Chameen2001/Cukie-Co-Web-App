@@ -4,6 +4,7 @@ import { useDrawer } from './forms.jsx'
 import { useRoute } from '../lib/route.js'
 import { colorFromArgb, countLabel, formatQty, fromInputDate, lkr, prettyDate, toInputDate } from '../lib/format.js'
 import { Confirm, PageHead } from './primitives.jsx'
+import { saleTotal } from '../lib/logic.js'
 
 function RequestRow({ request, showShop }) {
   const store = useStore()
@@ -189,6 +190,7 @@ export function Desk() {
             <div><dt>Still with shops</dt><dd>{formatQty(stats.cookiesWithCustomers)}</dd></div>
             <div><dt>Cookie cost on sold</dt><dd>{lkr(stats.cookieCost)}</dd></div>
             <div><dt>Wastage cost</dt><dd>{lkr(stats.wasteCost)}</dd></div>
+            {stats.owedByCustomers > 0 ? <div><dt>Owed by direct customers</dt><dd>{lkr(stats.owedByCustomers)}</dd></div> : null}
             {stats.commissionEarned || stats.commissionPaid ? (
               <>
                 <div><dt>Commission earned by referrers</dt><dd>{lkr(stats.commissionEarned)}</dd></div>
@@ -215,6 +217,7 @@ export function Desk() {
                 <span className="money">{lkr(stock.customer.kind === 'direct' ? stock.directRevenue : stock.incomingValue)}</span>
               </div>
               {stock.customer.kind === 'consignment' && stock.needsRestock ? <p className="warn">Some cookies are out. Send a restock.</p> : null}
+              {stock.customer.kind === 'direct' && stock.account.owed > 0 ? <p className="warn">Owes {lkr(stock.account.owed)}</p> : null}
             </a>
           ))}
         </section>
@@ -232,6 +235,11 @@ export function Desk() {
           <button type="button" className="action-row" disabled={!owing.length} onClick={() => open({ type: 'waste', customerId: owing[0].id })}>
             <span>Write off wastage<small>{owing.length ? 'Remove spoiled cookies from a shop' : 'No cookies out to write off'}</small></span>
           </button>
+          {store.allStock.filter((stock) => stock.customer.kind === 'direct' && stock.account.owed > 0).map((stock) => (
+            <button type="button" className="action-row" key={`owe-${stock.customer.id}`} onClick={() => open({ type: 'customerPayment', customerId: stock.customer.id })}>
+              <span>Collect from {stock.customer.name}<small>{lkr(stock.account.owed)} still to pay</small></span>
+            </button>
+          ))}
           {store.referrers.map((referrer) => {
             const owed = store.commissionSummary(referrer.id).owed
             if (owed <= 0) return null
@@ -298,7 +306,7 @@ function PeopleList({ selected }) {
               <span className="money">{lkr(direct ? stock.directRevenue : stock.incomingValue)}</span>
             </div>
             {direct ? (
-              <p className="sub">{stock.directSaleCount === 0 ? 'No paid sales yet.' : `${formatQty(stock.directCookies)} bought · paid on the spot`}</p>
+              <p className={stock.account.owed > 0 ? 'warn' : 'sub'}>{stock.directSaleCount === 0 ? 'No sales yet.' : stock.account.owed > 0 ? `${formatQty(stock.directCookies)} bought · owes ${lkr(stock.account.owed)}` : `${formatQty(stock.directCookies)} bought · all paid`}</p>
             ) : stock.lines.map((line) => (
               <div key={line.product.id}>
                 <p className="sub"><span className="swatch" style={{ background: colorFromArgb(line.product.color) }} />{line.product.name} · {line.remaining} with them · {line.sold} sold{line.wasted ? ` · ${line.wasted} waste` : ''}</p>
@@ -337,18 +345,37 @@ function Person({ id }) {
       <Commission customer={customer} />
       {direct ? (
         <>
-          <p>{countLabel(stock.directSaleCount, 'sale')} · {formatQty(stock.directCookies)} · {lkr(stock.directRevenue)} received. Nothing is left sitting with them.</p>
-          <button type="button" className="btn" onClick={() => open({ type: 'sale', customerId: customer.id })}>Record sale</button>
+          <p>{countLabel(stock.directSaleCount, 'sale')} · {formatQty(stock.directCookies)} · {lkr(stock.directRevenue)} bought. {stock.account.owed > 0
+            ? <strong className="owed-text">Owes {lkr(stock.account.owed)}.</strong>
+            : stock.account.owed < 0 ? `Paid ${lkr(-stock.account.owed)} ahead.` : 'All paid.'}</p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', margin: '12px 0 0' }}>
+            <button type="button" className="btn" onClick={() => open({ type: 'sale', customerId: customer.id })}>Record sale</button>
+            {stock.account.owed > 0 ? <button type="button" className="btn ghost" onClick={() => open({ type: 'customerPayment', customerId: customer.id })}>Record payment</button> : null}
+          </div>
           <div className="section-label" style={{ marginTop: 28 }}><h2>Sales</h2></div>
           {store.sales.filter((sale) => sale.customerId === id).length === 0 ? <p className="empty">When they buy and pay, record it here.</p> : store.sales.filter((sale) => sale.customerId === id).map((sale) => (
             <article className="entry" key={sale.id}>
               <div>
-                <strong>{prettyDate(sale.soldAt)} · {lkr(sale.amountReceived)}</strong>
+                <strong>{prettyDate(sale.soldAt)} · {lkr(saleTotal(sale))}{stock.account.unpaid[sale.id] > 0 ? <span className="unpaid"> · {lkr(stock.account.unpaid[sale.id])} unpaid</span> : null}</strong>
                 <p className="sub">{summary(store, sale.items.map((item) => ({ productId: item.productId, quantity: item.quantity })), sale.notes)}</p>
               </div>
               <button type="button" className="icon-btn" onClick={() => store.deleteSale(sale.id)}>Delete</button>
             </article>
           ))}
+          {stock.account.payments.length ? (
+            <>
+              <div className="section-label" style={{ marginTop: 28 }}><h2>Payments</h2></div>
+              {stock.account.payments.map((payment) => (
+                <article className="entry" key={payment.id}>
+                  <div>
+                    <strong>{prettyDate(payment.paidAt)} · {lkr(payment.amount)}</strong>
+                    {payment.notes ? <p className="sub">{payment.notes}</p> : null}
+                  </div>
+                  <button type="button" className="icon-btn" onClick={() => store.deleteCustomerPayment(payment.id)}>Delete</button>
+                </article>
+              ))}
+            </>
+          ) : null}
         </>
       ) : (
         <>
@@ -441,8 +468,15 @@ export function Till() {
       id: sale.id,
       date: sale.soldAt,
       title: `${store.customers.find((customer) => customer.id === sale.customerId)?.name || 'Customer'} · ${lkr(sale.amountReceived)}`,
-      subtitle: `Direct sale · ${prettyDate(sale.soldAt)}\n${store.itemsSummary(sale.items.map((item) => ({ productId: item.productId, quantity: item.quantity })))}`,
+      subtitle: `Direct sale · ${prettyDate(sale.soldAt)}${sale.amountReceived < saleTotal(sale) ? ` · ${lkr(saleTotal(sale) - sale.amountReceived)} on credit` : ''}\n${store.itemsSummary(sale.items.map((item) => ({ productId: item.productId, quantity: item.quantity })))}`,
       remove: () => store.deleteSale(sale.id),
+    })),
+    ...store.customerPayments.map((payment) => ({
+      id: payment.id,
+      date: payment.paidAt,
+      title: `${store.customers.find((customer) => customer.id === payment.customerId)?.name || 'Customer'} · ${lkr(payment.amount)}`,
+      subtitle: `Paid what they owed · ${prettyDate(payment.paidAt)}${payment.notes ? `\n${payment.notes}` : ''}`,
+      remove: () => store.deleteCustomerPayment(payment.id),
     })),
   ].sort((a, b) => b.date - a.date)
 
