@@ -5,6 +5,99 @@ import { useRoute } from '../lib/route.js'
 import { colorFromArgb, countLabel, formatQty, fromInputDate, lkr, prettyDate, toInputDate } from '../lib/format.js'
 import { Confirm, PageHead } from './primitives.jsx'
 
+function RequestRow({ request, showShop }) {
+  const store = useStore()
+  const { open } = useDrawer()
+  const shop = store.customers.find((customer) => customer.id === request.customerId)
+  const pending = request.status === 'pending'
+  const label = { pending: 'Waiting', done: 'Delivered', declined: 'Declined' }[request.status]
+  const details = [
+    store.itemsSummary(request.items) || 'No cookies we still sell',
+    request.wantedBy ? `Need by ${prettyDate(request.wantedBy)}` : '',
+    request.note ? `“${request.note}”` : '',
+    request.reply ? `You replied: ${request.reply}` : '',
+  ].filter(Boolean).join('\n')
+  return (
+    <article className="entry request">
+      <div>
+        <strong>{showShop ? `${shop?.name || 'Shop'} · ` : ''}{prettyDate(request.createdAt)}</strong>
+        <p className="sub">{details}</p>
+      </div>
+      {pending ? (
+        <div className="request-actions">
+          <button type="button" className="btn" disabled={shop?.kind !== 'consignment'} onClick={() => open({ type: 'delivery', customerId: request.customerId, request })}>Accept</button>
+          <button type="button" className="btn ghost" onClick={() => open({ type: 'decline', request })}>Decline</button>
+        </div>
+      ) : <span className={`status ${request.status}`}>{label}</span>}
+    </article>
+  )
+}
+
+function ShopLink({ customer }) {
+  const store = useStore()
+  const link = store.linkFor(customer.id)
+  const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [confirm, setConfirm] = useState(null)
+  const url = link ? store.portalUrl(link.token) : ''
+  const message = `Hi ${customer.name}! Here is your Cukie Co page. Check your cookies and request a restock any time: ${url}`
+
+  async function run(action) {
+    setBusy(true)
+    await action()
+    setBusy(false)
+  }
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(url)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      window.prompt('Copy this link', url)
+    }
+  }
+
+  return (
+    <section className="link-card">
+      <div className="section-label"><h2>Shop link</h2></div>
+      {link ? (
+        <>
+          <p className="sub">{customer.name} can open this link to see their cookies and request a restock. No password needed. Only send it to them.</p>
+          <input className="link-input" readOnly value={url} onFocus={(event) => event.target.select()} aria-label="Shop link" />
+          <div className="link-actions">
+            <button type="button" className="btn" onClick={copy}>{copied ? 'Copied' : 'Copy link'}</button>
+            <a className="btn ghost" href={`https://wa.me/?text=${encodeURIComponent(message)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
+            <a className="btn ghost" href={url} target="_blank" rel="noreferrer">Preview</a>
+            <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm('reset')}>Reset link</button>
+            <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm('off')}>Turn off</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="sub">Give {customer.name} a private page where they can see the cookies they have and request more.</p>
+          <button type="button" className="btn" disabled={busy} onClick={() => run(() => store.createLink(customer))}>{busy ? 'Creating…' : 'Create shop link'}</button>
+        </>
+      )}
+      {confirm ? (
+        <Confirm
+          title={confirm === 'reset' ? 'Reset the shop link?' : 'Turn off the shop link?'}
+          body={confirm === 'reset'
+            ? 'The old link stops working right away. You will need to send the new link to the shop.'
+            : 'The link stops working right away. Their past requests stay in your records.'}
+          confirmLabel={confirm === 'reset' ? 'Reset' : 'Turn off'}
+          onNo={() => setConfirm(null)}
+          onYes={() => {
+            const action = confirm
+            setConfirm(null)
+            run(() => (action === 'reset' ? store.resetLink(customer) : store.disableLink(customer)))
+          }}
+        />
+      ) : null}
+    </section>
+  )
+}
+
 export function Desk() {
   const store = useStore()
   const { open } = useDrawer()
@@ -30,6 +123,12 @@ export function Desk() {
         <article className="metric profit"><span>Cash profit</span><b>{lkr(stats.cashProfit)}</b><small>Received minus expenses</small></article>
         <article className="metric"><span>Cookie margin</span><b>{lkr(stats.cookieMargin)}</b><small>Sold minus cost, after wastage</small></article>
       </div>
+      {store.pendingRequests.length ? (
+        <section className="requests-block">
+          <div className="section-label"><h2>Requests from shops</h2></div>
+          {store.pendingRequests.map((request) => <RequestRow key={request.id} request={request} showShop />)}
+        </section>
+      ) : null}
       <div className="workspace">
         <section>
           <div className="section-label"><h2>At a glance</h2></div>
@@ -194,6 +293,16 @@ function Person({ id }) {
               <span>{line.remaining} left · {line.sold} paid{line.wasted ? ` · ${line.wasted} waste` : ''}</span>
             </div>
           ))}
+          {store.requests.some((request) => request.customerId === id) ? (
+            <>
+              <div className="section-label" style={{ marginTop: 28 }}><h2>Requests</h2></div>
+              {store.requests
+                .filter((request) => request.customerId === id)
+                .filter((request, index) => request.status === 'pending' || index < 8)
+                .map((request) => <RequestRow key={request.id} request={request} />)}
+            </>
+          ) : null}
+          <ShopLink customer={customer} />
           <div className="section-label" style={{ marginTop: 28 }}><h2>Batches</h2></div>
           {store.deliveries.filter((delivery) => delivery.customerId === id).length === 0 ? <p className="empty">When they ask for cookies, log the batch you gave them.</p> : store.deliveries.filter((delivery) => delivery.customerId === id).map((delivery) => (
             <article className="entry" key={delivery.id}>

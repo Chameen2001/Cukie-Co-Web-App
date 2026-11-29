@@ -152,6 +152,8 @@ const DATE_KEYS = new Set([
   'spentAt',
   'wastedAt',
   'lastBoughtAt',
+  'wantedBy',
+  'handledAt',
 ])
 
 export function revive(value) {
@@ -203,6 +205,73 @@ export function seedSnapshot(now = new Date()) {
       unit,
       createdAt: now,
       lastBoughtAt: null,
+    })),
+  }
+}
+
+const TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+
+// 64-symbol alphabet, so every random byte maps without bias. 32 symbols ≈ 192 bits.
+export function newPortalToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  return Array.from(bytes, (byte) => TOKEN_ALPHABET[byte & 63]).join('')
+}
+
+const HISTORY = 10
+
+function namedItems(products, pairs) {
+  return pairs
+    .filter((pair) => pair.quantity > 0)
+    .map((pair) => ({
+      name: products.find((product) => product.id === pair.productId)?.name || 'Cookies',
+      qty: pair.quantity,
+    }))
+}
+
+// The only data a shop ever sees. Sale prices only — never cost prices, other shops, or expenses.
+export function portalSnapshot(snapshot, customer) {
+  const stock = stockFor(snapshot, customer)
+  const mine = (list) => (list || []).filter((entry) => entry.customerId === customer.id)
+  return {
+    v: 1,
+    shop: customer.name,
+    catalog: activeProducts(snapshot.products).map((product) => ({
+      id: product.id,
+      name: product.name,
+      price: product.sellPrice,
+      color: product.color,
+    })),
+    stock: stock.lines
+      .filter((line) => !line.product.archived || line.remaining > 0)
+      .map((line) => ({
+        name: line.product.name,
+        color: line.product.color,
+        price: line.product.sellPrice,
+        remaining: line.remaining,
+      })),
+    remaining: stock.remainingCookies,
+    worth: stock.incomingValue,
+    deliveries: mine(snapshot.deliveries).slice(0, HISTORY).map((delivery) => ({
+      at: delivery.deliveredAt.getTime(),
+      items: namedItems(snapshot.products, delivery.items),
+    })),
+    payments: mine(snapshot.settlements).slice(0, HISTORY).map((settlement) => ({
+      at: settlement.settledAt.getTime(),
+      amount: settlement.amountReceived,
+      items: namedItems(snapshot.products, settlement.items.map((item) => ({ productId: item.productId, quantity: item.quantitySold }))),
+    })),
+    waste: mine(snapshot.wastages).slice(0, HISTORY).map((waste) => ({
+      at: waste.wastedAt.getTime(),
+      items: namedItems(snapshot.products, waste.items),
+    })),
+    requests: mine(snapshot.requests).slice(0, 15).map((request) => ({
+      id: request.id,
+      at: request.createdAt.getTime(),
+      wantedBy: request.wantedBy ? request.wantedBy.getTime() : null,
+      items: namedItems(snapshot.products, request.items),
+      note: request.note,
+      status: request.status,
+      reply: request.reply,
     })),
   }
 }

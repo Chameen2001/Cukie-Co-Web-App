@@ -42,7 +42,10 @@ function Frame() {
         <a className="brand" href="#/desk" aria-label="Cukie Co"><span className="logo" /></a>
         <nav className="side-nav" aria-label="Primary">
           {links.map((link) => (
-            <a key={link.name} className={current === link.name ? 'side-link active' : 'side-link'} href={link.href}>{link.label}</a>
+            <a key={link.name} className={current === link.name ? 'side-link active' : 'side-link'} href={link.href}>
+            {link.label}
+            {link.name === 'desk' && store.pendingRequests.length ? <span className="badge" aria-label={`${store.pendingRequests.length} new requests`}>{store.pendingRequests.length}</span> : null}
+          </a>
           ))}
         </nav>
         <div className="side-foot">
@@ -70,7 +73,10 @@ function Frame() {
       </main>
       <nav className="nav-mobile" aria-label="Primary">
         {links.map((link) => (
-          <a key={link.name} className={current === link.name ? 'tab-link active' : 'tab-link'} href={link.href}>{link.label}</a>
+          <a key={link.name} className={current === link.name ? 'tab-link active' : 'tab-link'} href={link.href}>
+            {link.label}
+            {link.name === 'desk' && store.pendingRequests.length ? <span className="badge" aria-label={`${store.pendingRequests.length} new requests`}>{store.pendingRequests.length}</span> : null}
+          </a>
         ))}
       </nav>
     </div>

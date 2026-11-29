@@ -6,6 +6,8 @@ import {
   allStock,
   batchNumber,
   itemsSummary,
+  newPortalToken,
+  portalSnapshot,
   revive,
   statsFor,
   stockFor,
@@ -47,6 +49,22 @@ function writeCache(uid, snapshot) {
   localStorage.setItem(cacheKey(uid), JSON.stringify(snapshot))
 }
 
+function publishedKey(uid) {
+  return `cukie.portals.${uid}`
+}
+
+function readPublished(uid) {
+  try {
+    return JSON.parse(localStorage.getItem(publishedKey(uid)) || '{}') || {}
+  } catch {
+    return {}
+  }
+}
+
+function portalUrl(token) {
+  return `${window.location.origin}${window.location.pathname}#/shop/${token}`
+}
+
 const emptyLedger = {
   products: [],
   customers: [],
@@ -56,6 +74,8 @@ const emptyLedger = {
   marketItems: [],
   sales: [],
   wastages: [],
+  requests: [],
+  portalLinks: [],
 }
 
 export function StoreProvider({ children }) {
@@ -69,6 +89,54 @@ export function StoreProvider({ children }) {
   const [notice, setNotice] = useState('')
   const sessionRef = useRef(null)
   sessionRef.current = session
+  // token -> JSON last written to portals/{token}, so unchanged shops are not rewritten.
+  const publishedRef = useRef({ uid: null, map: {} })
+
+  function published() {
+    const uid = sessionRef.current?.uid
+    if (publishedRef.current.uid !== uid) publishedRef.current = { uid, map: uid ? readPublished(uid) : {} }
+    return publishedRef.current.map
+  }
+
+  function remember(token, data) {
+    const map = published()
+    if (data == null) delete map[token]
+    else map[token] = data
+    if (publishedRef.current.uid) localStorage.setItem(publishedKey(publishedRef.current.uid), JSON.stringify(map))
+  }
+
+  async function putPortal(token, customer, snapshot) {
+    const data = JSON.stringify(portalSnapshot(snapshot, customer))
+    const authToken = await validToken()
+    await cloud.putPortal(authToken, token, { ownerUid: sessionRef.current.uid, customerId: customer.id, data })
+    remember(token, data)
+  }
+
+  async function dropPortal(token) {
+    const authToken = await validToken()
+    try {
+      await cloud.deletePortal(authToken, token)
+    } catch (err) {
+      if (err.status !== 404) throw err
+    }
+    remember(token, null)
+  }
+
+  // Refresh every shop page whose shop-safe copy changed since it was last written.
+  async function publish(snapshot) {
+    const map = published()
+    for (const link of snapshot.portalLinks || []) {
+      const customer = snapshot.customers.find((entry) => entry.id === link.customerId)
+      if (!customer || customer.kind !== 'consignment') continue
+      const data = JSON.stringify(portalSnapshot(snapshot, customer))
+      if (map[link.token] === data) continue
+      try {
+        await putPortal(link.token, customer, snapshot)
+      } catch (err) {
+        setNotice(`${customer.name}'s shop page did not update. ${err.message}`)
+      }
+    }
+  }
 
   function adopt(next) {
     sessionRef.current = next
@@ -107,12 +175,14 @@ export function StoreProvider({ children }) {
           setLedger(existing)
           writeCache(current.uid, existing)
           setLoading(false)
+          await publish(existing)
           return
         }
       }
       const next = await cloud.fetchLedger(current.uid, token)
       setLedger(next)
       writeCache(current.uid, next)
+      await publish(next)
     } catch (err) {
       const cached = readCache(current.uid)
       if (cached && ledger.products.length === 0 && cached.products?.length) {
@@ -193,6 +263,16 @@ export function StoreProvider({ children }) {
     const snapshot = ledger
     const shops = snapshot.customers.filter((customer) => customer.kind === 'consignment')
     const directs = snapshot.customers.filter((customer) => customer.kind === 'direct')
+    const linkFor = (customerId) => snapshot.portalLinks.find((link) => link.customerId === customerId) || null
+    const requests = snapshot.requests.filter((request) => snapshot.customers.some((customer) => customer.id === request.customerId))
+
+    async function createPortal(customer) {
+      const token = newPortalToken()
+      await putPortal(token, customer, snapshot)
+      await write('portal_links', customer.id, cloud.portalLinkFields({ customerId: customer.id, token, createdAt: new Date() }))
+      return token
+    }
+
     return {
       ready,
       session,
@@ -222,7 +302,36 @@ export function StoreProvider({ children }) {
       batchNumber: (delivery) => batchNumber(snapshot.deliveries, delivery),
       itemsSummary: (pairs) => itemsSummary(snapshot.products, pairs),
       saveProduct: (product) => mutate(() => write('products', product.id, cloud.productFields(product))),
-      saveCustomer: (customer) => mutate(() => write('customers', customer.id, cloud.customerFields(customer))),
+      saveCustomer: (customer) => mutate(async () => {
+        await write('customers', customer.id, cloud.customerFields(customer))
+        const link = linkFor(customer.id)
+        if (link && customer.kind !== 'consignment') {
+          await dropPortal(link.token)
+          await remove('portal_links', customer.id)
+        }
+      }),
+      requests,
+      pendingRequests: requests.filter((request) => request.status === 'pending'),
+      linkFor,
+      portalUrl,
+      createLink: (customer) => mutate(() => createPortal(customer)),
+      resetLink: (customer) => mutate(async () => {
+        const old = linkFor(customer.id)
+        await createPortal(customer)
+        if (old) await dropPortal(old.token)
+      }),
+      disableLink: (customer) => mutate(async () => {
+        const link = linkFor(customer.id)
+        if (!link) return
+        await dropPortal(link.token)
+        await remove('portal_links', customer.id)
+      }),
+      declineRequest: (request, reply) => mutate(() => write('requests', request.id, cloud.requestFields({
+        ...request,
+        status: 'declined',
+        reply,
+        handledAt: new Date(),
+      }))),
       saveMarketItem: (item) => mutate(() => write('market_items', item.id, cloud.marketFields(item))),
       deleteMarketItem: (id) => mutate(() => remove('market_items', id)),
       deleteExpense: (id) => mutate(() => remove('expenses', id)),
@@ -237,7 +346,7 @@ export function StoreProvider({ children }) {
         }
         await remove('deliveries', delivery.id)
       }),
-      addDelivery: ({ customerId, deliveredAt, quantities, notes }) => mutate(async () => {
+      addDelivery: ({ customerId, deliveredAt, quantities, notes, requestId }) => mutate(async () => {
         const id = newId()
         const items = Object.entries(quantities).flatMap(([productId, quantity]) => {
           const product = snapshot.products.find((entry) => entry.id === productId)
@@ -252,14 +361,25 @@ export function StoreProvider({ children }) {
           }]
         })
         if (!items.length) throw new Error('Add at least one cookie to the batch.')
-        await write('deliveries', id, cloud.deliveryFields({
+        const delivery = cloud.deliveryFields({
           id,
           customerId,
           deliveredAt,
           notes,
           createdAt: new Date(),
           items,
-        }))
+        })
+        const request = requestId ? snapshot.requests.find((entry) => entry.id === requestId) : null
+        if (!request) {
+          await write('deliveries', id, delivery)
+          return
+        }
+        // Save the batch and close the request together, so neither can happen without the other.
+        const token = await validToken()
+        await cloud.commitWrites(sessionRef.current.uid, token, [
+          { collection: 'deliveries', id, fields: delivery },
+          { collection: 'requests', id: request.id, fields: cloud.requestFields({ ...request, status: 'done', deliveryId: id, handledAt: new Date() }) },
+        ])
       }),
       addSettlement: ({ customerId, settledAt, sold, notes }) => mutate(async () => {
         const id = newId()

@@ -54,7 +54,9 @@ async function request(url, options) {
     try { data = JSON.parse(text) } catch { data = {} }
   }
   if (!response.ok) {
-    throw new Error(friendly(data?.error?.message || '', response.status))
+    const error = new Error(friendly(data?.error?.message || '', response.status))
+    error.status = response.status
+    throw error
   }
   return data
 }
@@ -238,6 +240,69 @@ export function saleFields(sale) {
       cost_price: dbl(item.costPrice),
       sell_price: dbl(item.sellPrice),
     }))),
+  }
+}
+
+export function requestFields(request) {
+  const fields = {
+    id: str(request.id),
+    token: str(request.token),
+    customer_id: str(request.customerId),
+    created_at: int(millis(request.createdAt)),
+    note: str(request.note || ''),
+    items: arr(request.items.map((item) => map({
+      product_id: str(item.productId),
+      quantity: int(item.quantity),
+    }))),
+    status: str(request.status),
+  }
+  if (request.wantedBy) fields.wanted_by = int(millis(request.wantedBy))
+  if (request.reply) fields.reply = str(request.reply)
+  if (request.deliveryId) fields.delivery_id = str(request.deliveryId)
+  if (request.handledAt) fields.handled_at = int(millis(request.handledAt))
+  return fields
+}
+
+export function portalLinkFields(link) {
+  return {
+    customer_id: str(link.customerId),
+    token: str(link.token),
+    created_at: int(millis(link.createdAt)),
+  }
+}
+
+const REQUEST_STATUSES = new Set(['pending', 'done', 'declined'])
+
+function decodeRequest(doc) {
+  const fields = doc.fields
+  if (!fields?.customer_id) return null
+  const status = readString(fields.status)
+  return {
+    id: docId(doc.name),
+    token: readString(fields.token) || '',
+    customerId: readString(fields.customer_id),
+    createdAt: readDate(fields.created_at),
+    wantedBy: fields.wanted_by ? readDate(fields.wanted_by) : null,
+    note: String(readString(fields.note) || '').slice(0, 500),
+    // Shops write these, so clamp anything odd instead of trusting it.
+    items: mapsOf(fields.items).slice(0, 20).map((item) => ({
+      productId: readString(item.product_id) || '',
+      quantity: Math.max(0, Math.min(999, readInt(item.quantity) || 0)),
+    })).filter((item) => item.productId && item.quantity > 0),
+    status: REQUEST_STATUSES.has(status) ? status : 'pending',
+    reply: readString(fields.reply) || '',
+    deliveryId: readString(fields.delivery_id),
+    handledAt: fields.handled_at ? readDate(fields.handled_at) : null,
+  }
+}
+
+function decodePortalLink(doc) {
+  const fields = doc.fields
+  if (!fields?.token) return null
+  return {
+    customerId: readString(fields.customer_id) || docId(doc.name),
+    token: readString(fields.token),
+    createdAt: readDate(fields.created_at),
   }
 }
 
@@ -451,7 +516,7 @@ export async function refresh(session) {
 }
 
 export async function fetchLedger(uid, token) {
-  const [products, customers, deliveries, settlements, expenses, marketItems, sales, wastages] = await Promise.all([
+  const [products, customers, deliveries, settlements, expenses, marketItems, sales, wastages, requests, portalLinks] = await Promise.all([
     listCollection(uid, token, 'products'),
     listCollection(uid, token, 'customers'),
     listCollection(uid, token, 'deliveries'),
@@ -460,6 +525,8 @@ export async function fetchLedger(uid, token) {
     listCollection(uid, token, 'market_items'),
     listCollection(uid, token, 'sales'),
     listCollection(uid, token, 'wastages'),
+    listCollection(uid, token, 'requests'),
+    listCollection(uid, token, 'portal_links'),
   ])
   return {
     products: products.map(decodeProduct).filter(Boolean).sort((a, b) => a.createdAt - b.createdAt),
@@ -470,6 +537,8 @@ export async function fetchLedger(uid, token) {
     marketItems: marketItems.map(decodeMarket).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name)),
     sales: sales.map(decodeSale).filter(Boolean).sort((a, b) => b.soldAt - a.soldAt),
     wastages: wastages.map(decodeWaste).filter(Boolean).sort((a, b) => b.wastedAt - a.wastedAt),
+    requests: requests.map(decodeRequest).filter(Boolean).sort((a, b) => b.createdAt - a.createdAt),
+    portalLinks: portalLinks.map(decodePortalLink).filter(Boolean),
   }
 }
 
@@ -506,5 +575,83 @@ export async function deleteDoc(uid, token, collection, id) {
   await request(`https://firestore.googleapis.com/v1/${resource(uid, collection, id)}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
+  })
+}
+
+// ---- Shop portal -------------------------------------------------------------
+// portals/{portalToken} holds a shop-safe JSON copy. Anyone with the exact token can
+// read that one document; only the owner can write it (see firestore.rules).
+
+function portalUrl(portalToken) {
+  return `https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents/portals/${encodeURIComponent(portalToken)}`
+}
+
+export async function putPortal(token, portalToken, { ownerUid, customerId, data }) {
+  await request(portalUrl(portalToken), {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      fields: {
+        owner_uid: str(ownerUid),
+        customer_id: str(customerId),
+        updated_at: int(Date.now()),
+        data: str(data),
+      },
+    }),
+  })
+}
+
+export async function deletePortal(token, portalToken) {
+  await request(portalUrl(portalToken), {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  })
+}
+
+// Signed-out read used by the shop page. Returns null when the link is gone.
+export async function readPortal(portalToken) {
+  let doc
+  try {
+    doc = await request(portalUrl(portalToken), {})
+  } catch (error) {
+    if (error.status === 404 || error.status === 403) return null
+    throw error
+  }
+  const fields = doc.fields || {}
+  let data = null
+  try { data = JSON.parse(readString(fields.data) || 'null') } catch { data = null }
+  if (!data) return null
+  return {
+    ownerUid: readString(fields.owner_uid),
+    customerId: readString(fields.customer_id),
+    updatedAt: readDate(fields.updated_at),
+    data,
+  }
+}
+
+// Signed-out create used by the shop page. Rules only allow these exact fields.
+export async function sendShopRequest(ownerUid, shopRequest) {
+  const fields = {
+    id: str(shopRequest.id),
+    token: str(shopRequest.token),
+    customer_id: str(shopRequest.customerId),
+    created_at: int(millis(shopRequest.createdAt)),
+    note: str(shopRequest.note || ''),
+    items: arr(shopRequest.items.map((item) => map({
+      product_id: str(item.productId),
+      quantity: int(item.quantity),
+    }))),
+    status: str('pending'),
+  }
+  if (shopRequest.wantedBy) fields.wanted_by = int(millis(shopRequest.wantedBy))
+  const url = new URL(base(ownerUid, 'requests'))
+  url.searchParams.set('documentId', shopRequest.id)
+  await request(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields }),
   })
 }

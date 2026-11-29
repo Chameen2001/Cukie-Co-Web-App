@@ -1,6 +1,8 @@
 import { StoreProvider, useStore } from './state/store.jsx'
 import { AuthScreen } from './ui/AuthScreen.jsx'
 import { Shell } from './ui/Shell.jsx'
+import { ShopPortal } from './portal/ShopPortal.jsx'
+import { useRoute } from './lib/route.js'
 
 function Gate() {
   const store = useStore()
@@ -25,6 +27,9 @@ function Gate() {
 }
 
 export default function App() {
+  const route = useRoute()
+  // Shop pages are opened from a private link, with no Cukie Co account.
+  if (route.name === 'shop') return <ShopPortal token={route.token} />
   return (
     <StoreProvider>
       <Gate />

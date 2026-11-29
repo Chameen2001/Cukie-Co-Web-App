@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { useStore } from '../state/store.jsx'
-import { fromInputDate, lkr, newId, parseAmount, plainAmount, toInputDate } from '../lib/format.js'
+import { fromInputDate, lkr, newId, parseAmount, plainAmount, prettyDate, toInputDate } from '../lib/format.js'
 import { DateField, Field, Stepper } from './primitives.jsx'
 
 const DrawerContext = createContext(null)
@@ -38,6 +38,7 @@ export function DrawerHost() {
     <div className="drawer-back" onMouseDown={close}>
       <div className="drawer" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
         {drawer.type === 'delivery' && <DeliveryForm />}
+        {drawer.type === 'decline' && <DeclineForm />}
         {drawer.type === 'sale' && <SaleForm />}
         {drawer.type === 'settle' && <SettleForm />}
         {drawer.type === 'waste' && <WasteForm />}
@@ -65,11 +66,14 @@ function DeliveryForm() {
   const store = useStore()
   const { drawer, close } = useDrawer()
   const shops = store.shops
+  const request = drawer.request || null
   const initial = shops.some((shop) => shop.id === drawer.customerId) ? drawer.customerId : (shops[0]?.id || '')
   const [customerId, setCustomerId] = useState(initial)
   const [date, setDate] = useState(toInputDate())
-  const [notes, setNotes] = useState('')
-  const [qty, setQty] = useState({})
+  const [notes, setNotes] = useState(() => (request ? `Requested ${prettyDate(request.createdAt)}${request.note ? ` — ${request.note}` : ''}` : ''))
+  const [qty, setQty] = useState(() => Object.fromEntries((request?.items || [])
+    .filter((item) => store.activeProducts.some((product) => product.id === item.productId))
+    .map((item) => [item.productId, item.quantity])))
   const [saving, setSaving] = useState(false)
   const name = shops.find((shop) => shop.id === customerId)?.name
 
@@ -81,6 +85,7 @@ function DeliveryForm() {
       deliveredAt: fromInputDate(date),
       quantities: qty,
       notes: notes.trim(),
+      requestId: request && request.customerId === customerId ? request.id : undefined,
     })
     if (ok) close()
     else setSaving(false)
@@ -89,7 +94,9 @@ function DeliveryForm() {
   return (
     <form onSubmit={save}>
       <Head title="Send a batch" />
-      <p className="lede">Cookies left with a shop. They pay later, only for what sells.</p>
+      <p className="lede">{request
+        ? 'Filled in from the shop’s request. Change anything before saving. Saving marks the request delivered.'
+        : 'Cookies left with a shop. They pay later, only for what sells.'}</p>
       {shops.length === 0 ? <p className="form-error">Add a shop in the kitchen first.</p> : (
         <Field label="Shop">
           <select value={customerId} onChange={(event) => setCustomerId(event.target.value)}>
@@ -113,6 +120,34 @@ function DeliveryForm() {
       <button className="btn full" type="submit" disabled={saving || !customerId}>
         {saving ? 'Saving…' : (name ? `Give this batch to ${name}` : 'Save batch')}
       </button>
+    </form>
+  )
+}
+
+function DeclineForm() {
+  const store = useStore()
+  const { drawer, close } = useDrawer()
+  const request = drawer.request
+  const shop = store.customers.find((customer) => customer.id === request.customerId)
+  const [reply, setReply] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  async function save(event) {
+    event.preventDefault()
+    setSaving(true)
+    const ok = await store.declineRequest(request, reply.trim().slice(0, 300))
+    if (ok) close()
+    else setSaving(false)
+  }
+
+  return (
+    <form onSubmit={save}>
+      <Head title="Decline request" />
+      <p className="lede">{shop?.name || 'The shop'} asked for {store.itemsSummary(request.items)}. They will see that it was declined.</p>
+      <Field label="Reason for the shop (optional)">
+        <textarea value={reply} maxLength={300} onChange={(event) => setReply(event.target.value)} placeholder="Out of butter this week, can send on Monday…" />
+      </Field>
+      <button className="btn full danger" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Decline request'}</button>
     </form>
   )
 }
