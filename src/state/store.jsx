@@ -5,9 +5,14 @@ import {
   activeProducts,
   allStock,
   batchNumber,
+  commissionLabel,
+  commissionPerCookie,
+  commissionSummary,
+  commissionTotal,
   itemsSummary,
   newPortalToken,
   portalSnapshot,
+  priceFor,
   revive,
   statsFor,
   stockFor,
@@ -76,6 +81,7 @@ const emptyLedger = {
   wastages: [],
   requests: [],
   portalLinks: [],
+  commissionPayouts: [],
 }
 
 export function StoreProvider({ children }) {
@@ -303,6 +309,7 @@ export function StoreProvider({ children }) {
       itemsSummary: (pairs) => itemsSummary(snapshot.products, pairs),
       saveProduct: (product) => mutate(() => write('products', product.id, cloud.productFields(product))),
       saveCustomer: (customer) => mutate(async () => {
+        if (customer.referredBy === customer.id) throw new Error('A customer cannot refer themselves.')
         await write('customers', customer.id, cloud.customerFields(customer))
         const link = linkFor(customer.id)
         if (link && customer.kind !== 'consignment') {
@@ -314,6 +321,12 @@ export function StoreProvider({ children }) {
       pendingRequests: requests.filter((request) => request.status === 'pending'),
       linkFor,
       portalUrl,
+      commissionSummary: (referrerId) => commissionSummary(snapshot, referrerId),
+      commissionLabel: (customer) => commissionLabel(customer, snapshot.products),
+      priceFor,
+      referrers: snapshot.customers.filter((customer) => commissionSummary(snapshot, customer.id).active),
+      addPayout: (payout) => mutate(() => write('commission_payouts', payout.id, cloud.payoutFields(payout))),
+      deletePayout: (id) => mutate(() => remove('commission_payouts', id)),
       createLink: (customer) => mutate(() => createPortal(customer)),
       resetLink: (customer) => mutate(async () => {
         const old = linkFor(customer.id)
@@ -348,6 +361,7 @@ export function StoreProvider({ children }) {
       }),
       addDelivery: ({ customerId, deliveredAt, quantities, notes, requestId }) => mutate(async () => {
         const id = newId()
+        const customer = snapshot.customers.find((entry) => entry.id === customerId)
         const items = Object.entries(quantities).flatMap(([productId, quantity]) => {
           const product = snapshot.products.find((entry) => entry.id === productId)
           if (!product || quantity <= 0) return []
@@ -357,7 +371,8 @@ export function StoreProvider({ children }) {
             productId,
             quantity,
             costPrice: product.costPrice,
-            sellPrice: product.sellPrice,
+            sellPrice: priceFor(customer, product),
+            commission: commissionPerCookie(customer, product),
           }]
         })
         if (!items.length) throw new Error('Add at least one cookie to the batch.')
@@ -383,6 +398,7 @@ export function StoreProvider({ children }) {
       }),
       addSettlement: ({ customerId, settledAt, sold, notes }) => mutate(async () => {
         const id = newId()
+        const customer = snapshot.customers.find((entry) => entry.id === customerId)
         const items = []
         for (const [productId, quantity] of Object.entries(sold)) {
           if (quantity <= 0) continue
@@ -398,7 +414,8 @@ export function StoreProvider({ children }) {
             productId,
             quantitySold: quantity,
             costPrice: product.costPrice,
-            sellPrice: product.sellPrice,
+            sellPrice: priceFor(customer, product),
+            commission: commissionPerCookie(customer, product),
           })
         }
         if (!items.length) throw new Error('Enter how many cookies they sold.')
@@ -411,6 +428,7 @@ export function StoreProvider({ children }) {
           notes,
           createdAt: new Date(),
           items,
+          ...commissionTotal(customer, items, 'quantitySold'),
         }))
       }),
       addWaste: ({ customerId, wastedAt, wasted, notes }) => mutate(async () => {
@@ -444,6 +462,7 @@ export function StoreProvider({ children }) {
       }),
       addSale: ({ customerId, soldAt, quantities, notes }) => mutate(async () => {
         const id = newId()
+        const customer = snapshot.customers.find((entry) => entry.id === customerId)
         const items = Object.entries(quantities).flatMap(([productId, quantity]) => {
           const product = snapshot.products.find((entry) => entry.id === productId)
           if (!product || quantity <= 0) return []
@@ -453,7 +472,8 @@ export function StoreProvider({ children }) {
             productId,
             quantity,
             costPrice: product.costPrice,
-            sellPrice: product.sellPrice,
+            sellPrice: priceFor(customer, product),
+            commission: commissionPerCookie(customer, product),
           }]
         })
         if (!items.length) throw new Error('Add at least one cookie to the sale.')
@@ -466,6 +486,7 @@ export function StoreProvider({ children }) {
           notes,
           createdAt: new Date(),
           items,
+          ...commissionTotal(customer, items, 'quantity'),
         }))
       }),
       addExpense: (expense) => mutate(() => write('expenses', expense.id, cloud.expenseFields(expense))),

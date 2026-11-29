@@ -33,6 +33,55 @@ function RequestRow({ request, showShop }) {
   )
 }
 
+function Commission({ customer }) {
+  const store = useStore()
+  const { open } = useDrawer()
+  const [pending, setPending] = useState(null)
+  const summary = store.commissionSummary(customer.id)
+  if (!summary.active) return null
+  return (
+    <section className="commission">
+      <div className="section-label"><h2>Commission</h2></div>
+      <div className="commission-figures">
+        <div><span>Earned</span><b>{lkr(summary.earned)}</b></div>
+        <div><span>Paid</span><b>{lkr(summary.paid)}</b></div>
+        <div><span>Owed</span><b className={summary.owed > 0 ? 'owed' : ''}>{lkr(summary.owed)}</b></div>
+      </div>
+      <button type="button" className="btn" onClick={() => open({ type: 'payout', referrerId: customer.id })}>Pay commission</button>
+      {summary.referred.map(({ customer: referred, earned }) => (
+        <a className="entry" key={referred.id} href={`#/people/${encodeURIComponent(referred.id)}`}>
+          <div>
+            <strong>{referred.name}</strong>
+            <p className="sub">{store.commissionLabel(referred)} · since {prettyDate(referred.referredSince || referred.createdAt)}</p>
+          </div>
+          <span className="money">{lkr(earned)}</span>
+        </a>
+      ))}
+      {summary.payouts.map((payout) => (
+        <article className="entry" key={payout.id}>
+          <div>
+            <strong>Paid {lkr(payout.amount)} · {prettyDate(payout.paidAt)}</strong>
+            {payout.notes ? <p className="sub">{payout.notes}</p> : null}
+          </div>
+          <button type="button" className="icon-btn" onClick={() => setPending(payout)}>Delete</button>
+        </article>
+      ))}
+      {pending ? (
+        <Confirm
+          title="Delete this payment?"
+          body={`${lkr(pending.amount)} will be added back to what you owe ${customer.name}.`}
+          onNo={() => setPending(null)}
+          onYes={() => {
+            const id = pending.id
+            setPending(null)
+            store.deletePayout(id)
+          }}
+        />
+      ) : null}
+    </section>
+  )
+}
+
 function ShopLink({ customer }) {
   const store = useStore()
   const link = store.linkFor(customer.id)
@@ -120,8 +169,8 @@ export function Desk() {
       <div className="metrics">
         <article className="metric incoming"><span>Incoming</span><b>{lkr(stats.incoming)}</b><small>Unsold cookies at shops</small></article>
         <article className="metric out"><span>Expenses</span><b>{lkr(stats.expenses)}</b><small>Supermarket spend</small></article>
-        <article className="metric profit"><span>Cash profit</span><b>{lkr(stats.cashProfit)}</b><small>Received minus expenses</small></article>
-        <article className="metric"><span>Cookie margin</span><b>{lkr(stats.cookieMargin)}</b><small>Sold minus cost, after wastage</small></article>
+        <article className="metric profit"><span>Cash profit</span><b>{lkr(stats.cashProfit)}</b><small>Received minus expenses{stats.commissionPaid ? ' and commission paid' : ''}</small></article>
+        <article className="metric"><span>Cookie margin</span><b>{lkr(stats.cookieMargin)}</b><small>Sold minus cost, wastage{stats.commissionEarned ? ' and commission' : ''}</small></article>
       </div>
       {store.pendingRequests.length ? (
         <section className="requests-block">
@@ -140,6 +189,12 @@ export function Desk() {
             <div><dt>Still with shops</dt><dd>{formatQty(stats.cookiesWithCustomers)}</dd></div>
             <div><dt>Cookie cost on sold</dt><dd>{lkr(stats.cookieCost)}</dd></div>
             <div><dt>Wastage cost</dt><dd>{lkr(stats.wasteCost)}</dd></div>
+            {stats.commissionEarned || stats.commissionPaid ? (
+              <>
+                <div><dt>Commission earned by referrers</dt><dd>{lkr(stats.commissionEarned)}</dd></div>
+                <div><dt>Commission paid</dt><dd>{lkr(stats.commissionPaid)}</dd></div>
+              </>
+            ) : null}
           </dl>
           <div className="section-label" style={{ marginTop: 28 }}><h2>People</h2><a href="#/people">Open</a></div>
           {store.allStock.length === 0 ? <p className="empty">Add a shop or a neighbor from the kitchen.</p> : store.allStock.map((stock) => (
@@ -177,6 +232,15 @@ export function Desk() {
           <button type="button" className="action-row" disabled={!owing.length} onClick={() => open({ type: 'waste', customerId: owing[0].id })}>
             <span>Write off wastage<small>{owing.length ? 'Remove spoiled cookies from a shop' : 'No cookies out to write off'}</small></span>
           </button>
+          {store.referrers.map((referrer) => {
+            const owed = store.commissionSummary(referrer.id).owed
+            if (owed <= 0) return null
+            return (
+              <button type="button" className="action-row" key={referrer.id} onClick={() => open({ type: 'payout', referrerId: referrer.id })}>
+                <span>Pay {referrer.name}<small>{lkr(owed)} commission owed</small></span>
+              </button>
+            )
+          })}
           <a className="action-row" href="#/market">
             <span>Market run<small>Log flour, butter, and the rest</small></span>
           </a>
@@ -264,6 +328,13 @@ function Person({ id }) {
     <>
       <a className="back" href="#/people">All people</a>
       <PageHead kicker={direct ? 'Direct' : 'Shop'} title={customer.name} lede={customer.notes || description} />
+      {customer.referredBy ? (
+        <p className="sub referral">
+          Referred by <a href={`#/people/${encodeURIComponent(customer.referredBy)}`}>{store.customers.find((entry) => entry.id === customer.referredBy)?.name || 'a customer'}</a>
+          {' '}· {store.commissionLabel(customer)} since {prettyDate(customer.referredSince || customer.createdAt)}
+        </p>
+      ) : null}
+      <Commission customer={customer} />
       {direct ? (
         <>
           <p>{countLabel(stock.directSaleCount, 'sale')} · {formatQty(stock.directCookies)} · {lkr(stock.directRevenue)} received. Nothing is left sitting with them.</p>

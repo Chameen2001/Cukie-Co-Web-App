@@ -39,6 +39,7 @@ export function DrawerHost() {
       <div className="drawer" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
         {drawer.type === 'delivery' && <DeliveryForm />}
         {drawer.type === 'decline' && <DeclineForm />}
+        {drawer.type === 'payout' && <PayoutForm />}
         {drawer.type === 'sale' && <SaleForm />}
         {drawer.type === 'settle' && <SettleForm />}
         {drawer.type === 'waste' && <WasteForm />}
@@ -50,6 +51,15 @@ export function DrawerHost() {
       </div>
     </div>
   )
+}
+
+// "Rs 210 (Rs 200 + Rs 10 for Cafe 912)" when a referral extra applies, else "Rs 200".
+function priceText(store, customer, product) {
+  const price = store.priceFor(customer, product)
+  const extra = price - product.sellPrice
+  if (!customer || extra <= 0) return lkr(price)
+  const referrer = store.customers.find((entry) => entry.id === customer.referredBy)?.name || 'referrer'
+  return `${lkr(price)} (${lkr(product.sellPrice)} + ${lkr(extra)} for ${referrer})`
 }
 
 function Head({ title }) {
@@ -75,7 +85,8 @@ function DeliveryForm() {
     .filter((item) => store.activeProducts.some((product) => product.id === item.productId))
     .map((item) => [item.productId, item.quantity])))
   const [saving, setSaving] = useState(false)
-  const name = shops.find((shop) => shop.id === customerId)?.name
+  const shop = shops.find((entry) => entry.id === customerId)
+  const name = shop?.name
 
   async function save(event) {
     event.preventDefault()
@@ -109,7 +120,7 @@ function DeliveryForm() {
         <div className="qty-row" key={product.id}>
           <div>
             <strong>{product.name}</strong>
-            <p className="sub">Sells at {lkr(product.sellPrice)} · costs {lkr(product.costPrice)}</p>
+            <p className="sub">Sells at {priceText(store, shop, product)} · costs {lkr(product.costPrice)}</p>
           </div>
           <Stepper value={qty[product.id] || 0} onChange={(value) => setQty((current) => ({ ...current, [product.id]: value }))} />
         </div>
@@ -152,6 +163,54 @@ function DeclineForm() {
   )
 }
 
+function PayoutForm() {
+  const store = useStore()
+  const { drawer, close } = useDrawer()
+  const referrer = store.customers.find((customer) => customer.id === drawer.referrerId)
+  const summary = store.commissionSummary(drawer.referrerId)
+  const [amount, setAmount] = useState(summary.owed > 0 ? plainAmount(summary.owed) : '')
+  const [date, setDate] = useState(toInputDate())
+  const [notes, setNotes] = useState('')
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  async function save(event) {
+    event.preventDefault()
+    const value = parseAmount(amount)
+    if (value == null || value <= 0) {
+      setError('Enter the amount you paid.')
+      return
+    }
+    setSaving(true)
+    const ok = await store.addPayout({
+      id: newId(),
+      referrerId: drawer.referrerId,
+      paidAt: fromInputDate(date),
+      amount: value,
+      notes: notes.trim(),
+      createdAt: new Date(),
+    })
+    if (ok) close()
+    else setSaving(false)
+  }
+
+  return (
+    <form onSubmit={save}>
+      <Head title="Pay commission" />
+      <p className="lede">{referrer?.name || 'They'} earned {lkr(summary.earned)} and you have paid {lkr(summary.paid)}. {lkr(Math.max(0, summary.owed))} is still owed.</p>
+      <Field label="Amount paid (Rs)">
+        <input inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} required />
+      </Field>
+      <DateField label="Paid on" value={date} onChange={setDate} />
+      <Field label="Notes">
+        <textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Cash, bank transfer…" />
+      </Field>
+      {error ? <p className="form-error">{error}</p> : null}
+      <button className="btn full" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Record payment'}</button>
+    </form>
+  )
+}
+
 function SaleForm() {
   const store = useStore()
   const { drawer, close } = useDrawer()
@@ -162,11 +221,12 @@ function SaleForm() {
   const [notes, setNotes] = useState('')
   const [qty, setQty] = useState({})
   const [saving, setSaving] = useState(false)
+  const person = people.find((entry) => entry.id === customerId)
   const due = Object.entries(qty).reduce((sum, [id, quantity]) => {
     const product = store.products.find((entry) => entry.id === id)
-    return product && quantity > 0 ? sum + quantity * product.sellPrice : sum
+    return product && quantity > 0 ? sum + quantity * store.priceFor(person, product) : sum
   }, 0)
-  const name = people.find((person) => person.id === customerId)?.name
+  const name = person?.name
 
   async function save(event) {
     event.preventDefault()
@@ -197,7 +257,7 @@ function SaleForm() {
         <div className="qty-row" key={product.id}>
           <div>
             <strong>{product.name}</strong>
-            <p className="sub">Sells at {lkr(product.sellPrice)} · costs {lkr(product.costPrice)}</p>
+            <p className="sub">Sells at {priceText(store, person, product)} · costs {lkr(product.costPrice)}</p>
           </div>
           <Stepper value={qty[product.id] || 0} onChange={(value) => setQty((current) => ({ ...current, [product.id]: value }))} />
         </div>
@@ -225,7 +285,7 @@ function SettleForm() {
   const [notes, setNotes] = useState('')
   const [sold, setSold] = useState({})
   const [saving, setSaving] = useState(false)
-  const due = stock ? stock.lines.reduce((sum, line) => sum + (sold[line.product.id] || 0) * line.product.sellPrice, 0) : 0
+  const due = stock ? stock.lines.reduce((sum, line) => sum + (sold[line.product.id] || 0) * store.priceFor(customer, line.product), 0) : 0
 
   if (!customer || !stock) return <p>Customer not found.</p>
 
@@ -253,8 +313,8 @@ function SettleForm() {
           <div className="sold-row" key={line.product.id}>
             <div>
               <strong>{line.product.name}</strong>
-              <p className="sub">{line.remaining} with them · {lkr(line.product.sellPrice)} each</p>
-              <p className="sub">Sold {quantity} · leftover {line.remaining - quantity} · {lkr(quantity * line.product.sellPrice)}</p>
+              <p className="sub">{line.remaining} with them · {priceText(store, customer, line.product)} each</p>
+              <p className="sub">Sold {quantity} · leftover {line.remaining - quantity} · {lkr(quantity * store.priceFor(customer, line.product))}</p>
             </div>
             <Stepper
               value={quantity}
@@ -408,11 +468,27 @@ function CustomerForm() {
   const [name, setName] = useState(customer?.name || '')
   const [notes, setNotes] = useState(customer?.notes || '')
   const [kind, setKind] = useState(customer?.kind || 'direct')
+  const [referredBy, setReferredBy] = useState(customer?.referredBy || '')
+  const [commissionType, setCommissionType] = useState(customer?.commissionType || 'fixed')
+  const [commissionValue, setCommissionValue] = useState(customer?.referredBy ? plainAmount(customer.commissionValue) : '10')
+  const [picked, setPicked] = useState(() => new Set(customer?.commissionProducts || []))
+  const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const others = store.customers.filter((entry) => entry.id !== customer?.id)
 
   async function save(event) {
     event.preventDefault()
     if (!name.trim()) return
+    const value = parseAmount(commissionValue)
+    if (referredBy && (value == null || value <= 0 || (commissionType === 'percent' && value > 100))) {
+      setError(commissionType === 'percent' ? 'Enter a percentage between 0 and 100.' : 'Enter the extra per cookie.')
+      return
+    }
+    if (referredBy && picked.size === 0) {
+      setError('Pick at least one cookie that gets the extra.')
+      return
+    }
+    setError('')
     setSaving(true)
     const ok = await store.saveCustomer({
       id: customer?.id || newId(),
@@ -420,6 +496,11 @@ function CustomerForm() {
       notes: notes.trim(),
       createdAt: customer?.createdAt || new Date(),
       kind,
+      referredBy: referredBy || null,
+      commissionType,
+      commissionValue: referredBy ? value : 0,
+      commissionProducts: referredBy ? [...picked] : [],
+      referredSince: referredBy ? (customer?.referredBy === referredBy && customer.referredSince ? customer.referredSince : new Date()) : null,
     })
     if (ok) close()
     else setSaving(false)
@@ -438,6 +519,51 @@ function CustomerForm() {
       <Field label="Notes">
         <textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Next door, restock when empty…" />
       </Field>
+      <Field label="Referred by">
+        <select value={referredBy} onChange={(event) => setReferredBy(event.target.value)}>
+          <option value="">Nobody</option>
+          {others.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+        </select>
+      </Field>
+      {referredBy ? (
+        <>
+          <div className="field-row">
+            <Field label="Extra charged">
+              <select value={commissionType} onChange={(event) => setCommissionType(event.target.value)}>
+                <option value="fixed">Rs per cookie</option>
+                <option value="percent">% of your price</option>
+              </select>
+            </Field>
+            <Field label={commissionType === 'percent' ? 'Percent' : 'Rs per cookie'}>
+              <input inputMode="decimal" value={commissionValue} onChange={(event) => setCommissionValue(event.target.value)} />
+            </Field>
+          </div>
+          <p className="field-title">Cookies that get the extra</p>
+          {store.activeProducts.map((product) => {
+            const value = parseAmount(commissionValue) || 0
+            const extra = commissionType === 'percent' ? Math.round(product.sellPrice * value) / 100 : value
+            const on = picked.has(product.id)
+            return (
+              <label className="check-row" key={product.id}>
+                <input
+                  type="checkbox"
+                  checked={on}
+                  onChange={() => setPicked((current) => {
+                    const next = new Set(current)
+                    if (next.has(product.id)) next.delete(product.id)
+                    else next.add(product.id)
+                    return next
+                  })}
+                />
+                <span>{product.name}</span>
+                <span className="sub">{on ? `${lkr(product.sellPrice)} + ${lkr(extra)} = ${lkr(product.sellPrice + extra)}` : lkr(product.sellPrice)}</span>
+              </label>
+            )
+          })}
+          <p className="sub">{name.trim() || 'This customer'} pays the higher price. The extra is tracked as commission you owe {others.find((entry) => entry.id === referredBy)?.name}. Changes apply to sales and settlements you record from now on.</p>
+        </>
+      ) : null}
+      {error ? <p className="form-error">{error}</p> : null}
       <button className="btn full" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save customer'}</button>
     </form>
   )

@@ -54,7 +54,7 @@ export function stockFor(snapshot, customer) {
       sold,
       wasted,
       remaining,
-      incomingValue: remaining * product.sellPrice,
+      incomingValue: remaining * priceFor(customer, product),
     }
   })
   const stock = {
@@ -105,6 +105,9 @@ export function statsFor(snapshot) {
     }
   }
   const expenses = snapshot.expenses.reduce((sum, expense) => sum + expense.amount, 0)
+  let commissionEarned = 0
+  for (const record of [...snapshot.settlements, ...snapshot.sales]) commissionEarned += record.commission || 0
+  const commissionPaid = (snapshot.commissionPayouts || []).reduce((sum, payout) => sum + payout.amount, 0)
   const shops = allStock(snapshot).filter((stock) => stock.customer.kind === 'consignment')
   return {
     revenue,
@@ -117,8 +120,11 @@ export function statsFor(snapshot) {
     cookiesWithCustomers: shops.reduce((sum, stock) => sum + stock.remainingCookies, 0),
     batchesSent: snapshot.deliveries.length,
     directSales: snapshot.sales.length,
-    cashProfit: revenue - expenses,
-    cookieMargin: revenue - cookieCost - wasteCost,
+    commissionEarned,
+    commissionPaid,
+    commissionOwed: commissionEarned - commissionPaid,
+    cashProfit: revenue - expenses - commissionPaid,
+    cookieMargin: revenue - cookieCost - wasteCost - commissionEarned,
   }
 }
 
@@ -153,6 +159,8 @@ const DATE_KEYS = new Set([
   'wastedAt',
   'lastBoughtAt',
   'wantedBy',
+  'referredSince',
+  'paidAt',
   'handledAt',
 ])
 
@@ -238,7 +246,7 @@ export function portalSnapshot(snapshot, customer) {
     catalog: activeProducts(snapshot.products).map((product) => ({
       id: product.id,
       name: product.name,
-      price: product.sellPrice,
+      price: priceFor(customer, product),
       color: product.color,
     })),
     stock: stock.lines
@@ -246,7 +254,7 @@ export function portalSnapshot(snapshot, customer) {
       .map((line) => ({
         name: line.product.name,
         color: line.product.color,
-        price: line.product.sellPrice,
+        price: priceFor(customer, line.product),
         remaining: line.remaining,
       })),
     remaining: stock.remainingCookies,
@@ -264,6 +272,16 @@ export function portalSnapshot(snapshot, customer) {
       at: waste.wastedAt.getTime(),
       items: namedItems(snapshot.products, waste.items),
     })),
+    commission: (() => {
+      const summary = commissionSummary(snapshot, customer.id)
+      if (!summary.active) return null
+      return {
+        earned: summary.earned,
+        paid: summary.paid,
+        owed: summary.owed,
+        payments: summary.payouts.slice(0, HISTORY).map((payout) => ({ at: payout.paidAt.getTime(), amount: payout.amount })),
+      }
+    })(),
     requests: mine(snapshot.requests).slice(0, 15).map((request) => ({
       id: request.id,
       at: request.createdAt.getTime(),
@@ -273,5 +291,62 @@ export function portalSnapshot(snapshot, customer) {
       status: request.status,
       reply: request.reply,
     })),
+  }
+}
+
+// ---- Referral commission -----------------------------------------------------
+// A customer can be referred by another customer (e.g. Cafe 912). On the products you pick,
+// that customer pays your price plus an extra (fixed Rs per cookie, or a % of your price).
+// You collect the extra and owe it to the referrer. Each sale saves the price and the
+// extra it was charged, so later changes never rewrite history.
+
+function round2(value) {
+  return Math.round(value * 100) / 100
+}
+
+// Extra charged per cookie of `product` for this customer; 0 when the product isn't selected.
+export function commissionPerCookie(customer, product) {
+  if (!customer?.referredBy || customer.referredBy === customer.id || !product) return 0
+  if (!(customer.commissionProducts || []).includes(product.id)) return 0
+  const value = Number(customer.commissionValue) || 0
+  return customer.commissionType === 'percent' ? round2(product.sellPrice * value / 100) : round2(value)
+}
+
+// The price this customer pays for one cookie: your price plus any referral extra.
+export function priceFor(customer, product) {
+  return round2(product.sellPrice + commissionPerCookie(customer, product))
+}
+
+export function commissionLabel(customer, products = []) {
+  if (!customer?.referredBy) return ''
+  const amount = customer.commissionType === 'percent' ? `${customer.commissionValue}%` : `Rs ${customer.commissionValue}`
+  const names = products.filter((product) => (customer.commissionProducts || []).includes(product.id)).map((product) => product.name)
+  return `+${amount} per cookie on ${names.length ? names.join(', ') : 'no cookies yet'}`
+}
+
+// Record-level totals for a sale/settlement whose items carry a per-cookie `commission`.
+export function commissionTotal(customer, items, quantityKey) {
+  const commission = round2(items.reduce((sum, item) => sum + (item.commission || 0) * item[quantityKey], 0))
+  return commission > 0 ? { referrerId: customer.referredBy, commission } : {}
+}
+
+export function commissionSummary(snapshot, referrerId) {
+  const byCustomer = new Map()
+  let earned = 0
+  for (const record of [...snapshot.settlements, ...snapshot.sales]) {
+    if (record.referrerId !== referrerId || !(record.commission > 0)) continue
+    earned += record.commission
+    byCustomer.set(record.customerId, (byCustomer.get(record.customerId) || 0) + record.commission)
+  }
+  const payouts = (snapshot.commissionPayouts || []).filter((payout) => payout.referrerId === referrerId)
+  const paid = payouts.reduce((sum, payout) => sum + payout.amount, 0)
+  const referred = snapshot.customers.filter((customer) => customer.referredBy === referrerId)
+  return {
+    earned: round2(earned),
+    paid: round2(paid),
+    owed: round2(earned - paid),
+    payouts,
+    referred: referred.map((customer) => ({ customer, earned: round2(byCustomer.get(customer.id) || 0) })),
+    active: referred.length > 0 || payouts.length > 0 || earned > 0,
   }
 }

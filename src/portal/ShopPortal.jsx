@@ -193,6 +193,23 @@ export function ShopPortal({ token }) {
         ))}
       </section>
 
+      {data.commission ? (
+        <section className="portal-card">
+          <h2 className="portal-sub">Your commission</h2>
+          <div className="commission-figures">
+            <div><span>Earned</span><b>{lkr(data.commission.earned)}</b></div>
+            <div><span>Paid to you</span><b>{lkr(data.commission.paid)}</b></div>
+            <div><span>To come</span><b>{lkr(Math.max(0, data.commission.owed))}</b></div>
+          </div>
+          {data.commission.payments.map((payment) => (
+            <div className="qty-row" key={`c${payment.at}${payment.amount}`}>
+              <span>{prettyDate(payment.at)}</span>
+              <span className="money">{lkr(payment.amount)}</span>
+            </div>
+          ))}
+        </section>
+      ) : null}
+
       {data.waste.length ? (
         <section>
           <div className="section-label"><h2>Written off</h2></div>

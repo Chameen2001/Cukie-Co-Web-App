@@ -136,12 +136,59 @@ export function productFields(product) {
 }
 
 export function customerFields(customer) {
-  return {
+  const fields = {
     id: str(customer.id),
     name: str(customer.name),
     notes: str(customer.notes || ''),
     created_at: int(millis(customer.createdAt)),
     kind: str(customer.kind === 'direct' ? 'direct' : 'consignment'),
+  }
+  if (customer.referredBy) {
+    fields.referred_by = str(customer.referredBy)
+    fields.commission_type = str(customer.commissionType === 'percent' ? 'percent' : 'fixed')
+    fields.commission_value = dbl(customer.commissionValue)
+    fields.referred_since = int(millis(customer.referredSince || customer.createdAt))
+    fields.commission_products = arr((customer.commissionProducts || []).map((id) => str(id)))
+  }
+  return fields
+}
+
+function withCommission(fields, record) {
+  if (record.referrerId && record.commission > 0) {
+    fields.referrer_id = str(record.referrerId)
+    fields.commission = dbl(record.commission)
+  }
+  return fields
+}
+
+export function payoutFields(payout) {
+  return {
+    id: str(payout.id),
+    referrer_id: str(payout.referrerId),
+    paid_at: int(millis(payout.paidAt)),
+    amount: dbl(payout.amount),
+    notes: str(payout.notes || ''),
+    created_at: int(millis(payout.createdAt)),
+  }
+}
+
+function decodePayout(doc) {
+  const fields = doc.fields
+  if (!fields?.referrer_id) return null
+  return {
+    id: docId(doc.name),
+    referrerId: readString(fields.referrer_id),
+    paidAt: readDate(fields.paid_at),
+    amount: readDouble(fields.amount),
+    notes: readString(fields.notes) || '',
+    createdAt: readDate(fields.created_at),
+  }
+}
+
+function readCommission(fields) {
+  return {
+    referrerId: readString(fields.referrer_id),
+    commission: fields.commission ? readDouble(fields.commission) : 0,
   }
 }
 
@@ -184,12 +231,13 @@ export function deliveryFields(delivery) {
       quantity: int(item.quantity),
       cost_price: dbl(item.costPrice),
       sell_price: dbl(item.sellPrice),
+      commission: dbl(item.commission || 0),
     }))),
   }
 }
 
 export function settlementFields(settlement) {
-  return {
+  return withCommission({
     id: str(settlement.id),
     customer_id: str(settlement.customerId),
     settled_at: int(millis(settlement.settledAt)),
@@ -203,8 +251,9 @@ export function settlementFields(settlement) {
       quantity_sold: int(item.quantitySold),
       cost_price: dbl(item.costPrice),
       sell_price: dbl(item.sellPrice),
+      commission: dbl(item.commission || 0),
     }))),
-  }
+  }, settlement)
 }
 
 export function wasteFields(waste) {
@@ -225,7 +274,7 @@ export function wasteFields(waste) {
 }
 
 export function saleFields(sale) {
-  return {
+  return withCommission({
     id: str(sale.id),
     customer_id: str(sale.customerId),
     sold_at: int(millis(sale.soldAt)),
@@ -239,8 +288,9 @@ export function saleFields(sale) {
       quantity: int(item.quantity),
       cost_price: dbl(item.costPrice),
       sell_price: dbl(item.sellPrice),
+      commission: dbl(item.commission || 0),
     }))),
-  }
+  }, sale)
 }
 
 export function requestFields(request) {
@@ -329,6 +379,11 @@ function decodeCustomer(doc) {
     notes: readString(fields.notes) || '',
     createdAt: readDate(fields.created_at),
     kind: readString(fields.kind) === 'direct' ? 'direct' : 'consignment',
+    referredBy: readString(fields.referred_by),
+    commissionType: readString(fields.commission_type) === 'percent' ? 'percent' : 'fixed',
+    commissionValue: readDouble(fields.commission_value),
+    referredSince: fields.referred_since ? readDate(fields.referred_since) : null,
+    commissionProducts: (fields.commission_products?.arrayValue?.values || []).map((value) => value.stringValue).filter(Boolean),
   }
 }
 
@@ -376,6 +431,7 @@ function decodeDelivery(doc) {
       quantity: readInt(item.quantity) || 0,
       costPrice: readDouble(item.cost_price),
       sellPrice: readDouble(item.sell_price),
+      commission: readDouble(item.commission),
     })),
   }
 }
@@ -391,6 +447,7 @@ function decodeSettlement(doc) {
     amountReceived: readDouble(fields.amount_received),
     notes: readString(fields.notes) || '',
     createdAt: readDate(fields.created_at),
+    ...readCommission(fields),
     items: mapsOf(fields.items).filter((item) => item.product_id).map((item) => ({
       id: readString(item.id) || crypto.randomUUID(),
       settlementId: readString(item.settlement_id) || id,
@@ -398,6 +455,7 @@ function decodeSettlement(doc) {
       quantitySold: readInt(item.quantity_sold) || 0,
       costPrice: readDouble(item.cost_price),
       sellPrice: readDouble(item.sell_price),
+      commission: readDouble(item.commission),
     })),
   }
 }
@@ -433,6 +491,7 @@ function decodeSale(doc) {
     quantity: readInt(item.quantity) || 0,
     costPrice: readDouble(item.cost_price),
     sellPrice: readDouble(item.sell_price),
+    commission: readDouble(item.commission),
   }))
   return {
     id,
@@ -441,6 +500,7 @@ function decodeSale(doc) {
     amountReceived: readDouble(fields.amount_received),
     notes: readString(fields.notes) || '',
     createdAt: readDate(fields.created_at),
+    ...readCommission(fields),
     items,
     totalQuantity: items.reduce((sum, item) => sum + item.quantity, 0),
   }
@@ -516,7 +576,7 @@ export async function refresh(session) {
 }
 
 export async function fetchLedger(uid, token) {
-  const [products, customers, deliveries, settlements, expenses, marketItems, sales, wastages, requests, portalLinks] = await Promise.all([
+  const [products, customers, deliveries, settlements, expenses, marketItems, sales, wastages, requests, portalLinks, payouts] = await Promise.all([
     listCollection(uid, token, 'products'),
     listCollection(uid, token, 'customers'),
     listCollection(uid, token, 'deliveries'),
@@ -527,6 +587,7 @@ export async function fetchLedger(uid, token) {
     listCollection(uid, token, 'wastages'),
     listCollection(uid, token, 'requests'),
     listCollection(uid, token, 'portal_links'),
+    listCollection(uid, token, 'commission_payouts'),
   ])
   return {
     products: products.map(decodeProduct).filter(Boolean).sort((a, b) => a.createdAt - b.createdAt),
@@ -539,6 +600,7 @@ export async function fetchLedger(uid, token) {
     wastages: wastages.map(decodeWaste).filter(Boolean).sort((a, b) => b.wastedAt - a.wastedAt),
     requests: requests.map(decodeRequest).filter(Boolean).sort((a, b) => b.createdAt - a.createdAt),
     portalLinks: portalLinks.map(decodePortalLink).filter(Boolean),
+    commissionPayouts: payouts.map(decodePayout).filter(Boolean).sort((a, b) => b.paidAt - a.paidAt),
   }
 }
 
